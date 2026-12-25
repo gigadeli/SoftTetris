@@ -89,7 +89,8 @@ export const MELT = {
   level: [[0, 1], [5, 0.95], [15, 0.55], [24, 0.12], [27, 0.05]] as const,   // 液面の高さ。元の厚みを1とする
   soften: [1, 13] as const,   // 角がほどけ、隣との溝が埋まる
   sag: [6, 23] as const,      // 縁とすき間で垂れる
-  dry: [19.5, 27.4] as const,     // 液膜が退いて、しずくに分かれる
+  /** 液膜の残る面積の割合。壁ぎわから退き、糸の根元としずくのまわりが最後まで残る。初めの3%分は、ふちが薄くなるだけ */
+  film: [[17.5, 1], [19.5, 0.97], [22, 0.86], [24, 0.61], [26, 0.25], [27.4, 0]] as const,
   bulge: 0.10,            // 横へ押し出される最大
   droop: 0.25,            // 垂れの最大
   mound: 0.07,            // 色ごとの盛り上がり。境目がこの深さだけ浅い谷になる
@@ -129,15 +130,19 @@ export type Quality = {
   touch: boolean
   /** 柔体の小刻み数。4でも圧縮率と揺れの時刻はほぼ変わらない */
   substeps: number
-  /** 層が溶けるときの糸、空いた所へ落ちる雫、残るしずくの数。軽い設定では先にこれを減らす */
-  strings: number; drips: number; beads: number
+  /**
+   * 1回の消去での上限。軽い設定では先にこれを減らす。
+   * strings は糸、drips は空いた所へ落ちる雫の総数(糸の先に下がる雫も数える)、
+   * loose はそのうち糸と別に落ちてよい数、beads は支えの上に残るしずく。
+   */
+  strings: number; drips: number; loose: number; beads: number
   /** 溶ける面を細かく割る */
   fineMelt: boolean
 }
 export const QUALITY: Record<QualityName, Quality> = {
-  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 2, beads: 10, fineMelt: true },
-  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 1, beads: 7, fineMelt: false },
-  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 0, beads: 4, fineMelt: false },
+  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 2, loose: 2, beads: 10, fineMelt: true },
+  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 1, loose: 1, beads: 7, fineMelt: false },
+  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 0, beads: 4, fineMelt: false },
 }
 
 export const AUDIO = {

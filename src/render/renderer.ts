@@ -24,7 +24,7 @@ type View = {
   bubbles: { idx: Int32Array; w: Float64Array; size: Float32Array }
 }
 /** 溶けている断片ひとつ。ふつうの塊と同じ深度・光の描画に、別の形で加わる */
-type Puddle = { mesh: THREE.Mesh; slot: number; data: MeltMesh; sheet: Melt['sheets'][number]; fade: number; bubbles: View['bubbles'] | null }
+type Puddle = { mesh: THREE.Mesh; slot: number; data: MeltMesh; sheet: Melt['sheets'][number]; fade: number; film: boolean; bubbles: View['bubbles'] | null }
 type Flow = { melt: Melt; parts: Puddle[]; shown: number }
 export type GuideCell = { pos: V3; edges: [number, number, number, number] }
 
@@ -262,7 +262,6 @@ export class JellyRenderer {
     if (v) { v.aim = aim; if (now) v.fade = aim }
   }
 
-  /** 消える層を、いまの形のまま液体に替える。以後の形は p.steps だけで決まる */
   /** 次に溶ける層のうち、盤面だけで決まる部分を先に作る仕事。1つずつ別のフレームで呼べる */
   foresee(plan: Plan, bodies: readonly { body: Pose; cells: readonly V3[]; parent?: readonly V3[] }[]): (() => void)[] {
     const q = this.quality
@@ -291,6 +290,7 @@ export class JellyRenderer {
   }
   private eye(): readonly [number, number] { return [Math.sin(this.rig.azimuth), Math.cos(this.rig.azimuth)] }
 
+  /** 消える層を、いまの形のまま液体に替える。以後の形は p.steps だけで決まる */
   pour(p: Pour): void {
     const melt = new Melt(p, LOOK.faceParams[this.quality.mesh], this.quality.fineMelt, this.eye(), this.quality, (body, parent) => {
       const { surf, key } = surfaceFor(body.cells, parent, this.quality.mesh)
@@ -303,9 +303,9 @@ export class JellyRenderer {
         geo.setAttribute(name, new THREE.BufferAttribute(a, k).setUsage(THREE.DynamicDrawUsage))
       geo.setAttribute('rest', new THREE.BufferAttribute(data.rest, 3))
       geo.setIndex(new THREE.BufferAttribute(data.index, 1))
-      const mesh = new THREE.Mesh(geo, this.mat.gbuf), part: Puddle = { mesh, slot, data, sheet, fade: 1, bubbles: data === film ? makeBubbles(data.body, slot) : null }
+      const mesh = new THREE.Mesh(geo, this.mat.gbuf), part: Puddle = { mesh, slot, data, sheet, fade: 1, film: data === film, bubbles: data === film && this.quality.bubbles ? makeBubbles(data.body, slot) : null }
       mesh.frustumCulled = false
-      mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, data.body.color, 1, part.fade, part.bubbles ? density(melt.tick) : MELT.dropDense)
+      mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, data.body.color, 1, part.fade, part.film ? density(melt.tick) : MELT.dropDense)
       this.jelly.add(mesh)
       return part
     })
@@ -333,13 +333,13 @@ export class JellyRenderer {
     for (const p of parts) {
       const { body } = p.data, j = JELLIES[body.color % JELLIES.length]!, g = p.mesh.geometry
       p.mesh.visible = p.data.shown
-      if (fresh && p.data.shown) for (const name of p.bubbles ? ['position', 'normal', 'wet'] : ['position', 'normal']) g.getAttribute(name).needsUpdate = true
+      if (fresh && p.data.shown) for (const name of p.film ? ['position', 'normal', 'wet'] : ['position', 'normal']) g.getAttribute(name).needsUpdate = true
       // 形で消えるのが先。薄めるのは、最後に残ったしずくだけ
       p.fade = 1 - 0.55 * Math.max(0, Math.min(1, (t - MELT.end + 4) / 4))
       const o = p.slot * 4, q = MAX_BLOBS * 4 + o
       d[o] = j.absorb[0]; d[o + 1] = j.absorb[1]; d[o + 2] = j.absorb[2]; d[o + 3] = p.fade
       d[q] = j.scatter[0]; d[q + 1] = j.scatter[1]; d[q + 2] = j.scatter[2]; d[q + 3] = 1
-      d[q + MAX_BLOBS * 4] = 0; d[q + MAX_BLOBS * 4 + 1] = p.bubbles ? dense : MELT.dropDense; d[q + MAX_BLOBS * 4 + 2] = p.bubbles ? melted : 1
+      d[q + MAX_BLOBS * 4] = 0; d[q + MAX_BLOBS * 4 + 1] = p.film ? dense : MELT.dropDense; d[q + MAX_BLOBS * 4 + 2] = p.film ? melted : 1
       if (!this.quality.bubbles || t > 26 || !p.bubbles) continue
       // 気泡は液面へ昇り、一つずつ、少しふくらんで消える
       const { idx, w, size } = p.bubbles, { sheet } = p
@@ -458,8 +458,8 @@ export class JellyRenderer {
       }
     }
     const at = [0, 0, 0, 0]
-    for (const { melt, parts } of this.flows) for (const { data: { body, shown }, sheet, bubbles, fade } of parts) {
-      if (!bubbles || !shown) continue
+    for (const { melt, parts } of this.flows) for (const { data: { body, shown }, sheet, film, fade } of parts) {
+      if (!film || !shown) continue
       const j = JELLIES[body.color % JELLIES.length]!, k = density(melt.tick) * 27 * fade
       for (let i = 0; i < body.n; i++) {
         sheet.carry(body.x[i * 3]!, body.x[i * 3 + 1]!, body.x[i * 3 + 2]!, at)
@@ -490,13 +490,14 @@ export class JellyRenderer {
     this.gl.render(this.quadScene, this.flat)
   }
 
-  render(dt: number, alpha: number): void {
+  /** dt は視点の時計、move は形と色の時計。一時停止では move だけを0にし、最後の形を保つ */
+  render(dt: number, alpha: number, move = dt): void {
     if (!this.w) return
     const { gl, rig, common, mat } = this
     gl.info.reset()
-    this.syncBlobs(dt, alpha)
+    this.syncBlobs(move, alpha)
     this.syncVolume(alpha)
-    this.dents.update(dt, this.bodies())
+    if (move > 0) this.dents.update(move, this.bodies())
     common.uDentN!.value = this.dents.count
     rig.update(dt, this.w, this.h)
     const cam = rig.cam, e = cam.matrixWorld.elements, pr = cam.projectionMatrix.elements

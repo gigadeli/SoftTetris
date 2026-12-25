@@ -26,7 +26,7 @@ const r = await p.evaluate(async ({ normal, low, mix }) => {
   const marks = []
   plan.forEach((kind, i) => {
     marks.push(kind)
-    if (kind === 'clear') { au.dissolve(1, i * GAP + 0.6); return }
+    if (kind === 'clear') { au.dissolve(i, 1, i * GAP + 0.6); return }
     const s = TOY[kind], w = new World()
     s.base.forEach((q, n) => w.add(new SoftBody(n + 1, q.cells, q.color)))
     for (let n = 0; n < 240; n++) w.step()

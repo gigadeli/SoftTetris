@@ -53,7 +53,11 @@ for (const full of [false, true]) {
 }
 // 層が溶けている間だけの描画。1段目がそろい、上に2つ残る盤面を繰り返し消す
 console.log(JSON.stringify(await page.evaluate(async sec => {
-  const app = window.toron, wait = ms => new Promise(r => setTimeout(r, ms)), T = [], C = [], first = []
+  const app = window.toron, wait = ms => new Promise(r => setTimeout(r, ms)), T = [], C = [], first = [], ready = []
+  // 消える瞬間に、下ごしらえが全部済んで使われたか
+  const pour = app.view.pour.bind(app.view)
+  let mark = 0
+  app.view.pour = p => { const d = app.view.draft, left = app.stage.warm.length; pour(p); ready.push(!!d && !left && app.view.flows.at(-1).melt.sheets === d.sheets); mark = app.frameTimes.length }
   const end = performance.now() + sec * 1000
   let n = 0
   while (performance.now() < end) {
@@ -70,13 +74,13 @@ console.log(JSON.stringify(await page.evaluate(async sec => {
     app.stage.handle({ type: 'land', blob: [...g.board.blobs.values()].at(-1) }, g)
     g.supply = () => { g.phase = 'idle' }
     g.enter('impact', 9)
-    while (!app.stage.melt) await wait(1)
     app.frameTimes.length = app.cpuTimes.length = 0
+    while (!app.stage.melt) await wait(1)
     while (app.stage.melt) await wait(1)
-    T.push(...app.frameTimes); C.push(...app.cpuTimes); first.push(Math.max(...app.frameTimes.slice(0, 6))); n++
+    T.push(...app.frameTimes.slice(mark)); C.push(...app.cpuTimes.slice(mark)); first.push(Math.max(...app.frameTimes.slice(Math.max(0, mark - 2), mark + 6))); n++
     await wait(250)
   }
   const q = (a, k) => [...a].sort((x, y) => x - y)[Math.floor(a.length * k)]?.toFixed(2)
-  return { 盤面: '溶けている間', 描画: app.qualityLabel, 回数: n, フレーム数: T.length, 間隔中央値: q(T, 0.5), 間隔95: q(T, 0.95), 間隔99: q(T, 0.99), 間隔最大: q(T, 0.9999), CPU中央値: q(C, 0.5), CPU95: q(C, 0.95), CPU最大: q(C, 0.9999), 溶け始め6フレームの最長: first.map(v => +v.toFixed(0)).join() }
+  return { 盤面: '溶けている間', 描画: app.qualityLabel, 回数: n, フレーム数: T.length, 間隔中央値: q(T, 0.5), 間隔95: q(T, 0.95), 間隔99: q(T, 0.99), 間隔最大: q(T, 0.9999), CPU中央値: q(C, 0.5), CPU95: q(C, 0.95), CPU最大: q(C, 0.9999), 準備完了率: `${ready.filter(v => v).length}/${ready.length}`, 消える直前からの最長: first.map(v => +v.toFixed(0)).join() }
 }, Math.min(+sec, 15))))
 await browser.close()

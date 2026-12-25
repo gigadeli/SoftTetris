@@ -236,6 +236,79 @@ async function melt() {
   ok('繰り返しても同じ盤面', (await board(p)) === want.cascade)
 }
 
+/** 消去の音を先に予約した前後で止めて再開しても、1波に1回だけ鳴る。音源の start と、実際に出た音で確かめる */
+async function pauses() {
+  const run = async list => {
+    const p = await open({ viewport: { width: 700, height: 500 } })
+    await p.keyboard.press('Shift')
+    await p.evaluate(() => {
+      const t = window.toron, a = t.audio, P = AudioBufferSourceNode.prototype, start = P.start, hold = a.hold.bind(a), handle = t.stage.handle.bind(t.stage)
+      a.leadSec = () => 0.05
+      window.rec = []; window.plan = null
+      const stop = () => { const q = window.plan; window.plan = null; setTimeout(() => {
+        q.from = window.rec.length; q.phase = t.game.phase; q.now = a.now; t.setPaused(true)
+        setTimeout(() => {
+          q.back = a.now; t.setPaused(false); q.watch = true
+          // 長く止めると音の時計も眠る。起きて進み始めた時刻を実測する
+          const id = setInterval(() => { if (a.now > q.back) { clearInterval(id); q.run = performance.now() } }, 1)
+        }, q.ms)
+      }, 0) }
+      P.start = function (w = 0, ...r) { const k = a.pours.indexOf(this.buffer); if (k >= 0) window.rec.push({ take: k, at: w, loud: 0 }); return start.call(this, w, ...r) }
+      a.hold = (l, s) => {
+        hold(l, s)
+        if (l !== a.pouring) return
+        const r = window.rec.at(-1), tap = a.ctx.createAnalyser(), x = new Float32Array(2048); tap.fftSize = 2048; s.gain.connect(tap)
+        r.id = setInterval(() => { if (!window.watching) return; tap.getFloatTimeDomainData(x); r.loud = Math.max(r.loud, x.reduce((m, v) => Math.max(m, Math.abs(v)), 0)) }, 5)
+        const q = window.plan
+        if (q && window.rec.length === q.wave && q.when === '直前') stop()
+        if (q && window.rec.length === q.wave && q.when === '直後') { const id = setInterval(() => { if (a.now > r.at) { clearInterval(id); stop() } }, 1) }
+      }
+      window.shown = []; window.seen = []
+      t.stage.handle = (e, g) => { handle(e, g); if (e.type !== 'clear') return; window.shown.push(a.now); window.seen.push(performance.now()); const q = window.plan; if (q && window.shown.length === q.wave && q.when === '消えた直後') stop() }
+    })
+    const out = []
+    for (const [id, wave, when, ms] of list) {
+      await p.evaluate(q => { clearTimeout(window.w); window.watching = false; for (const r of window.rec) clearInterval(r.id); window.rec = []; window.shown = []; window.seen = []; window.toron.audio.melts.length = 0; window.plan = window.last = q
+        // 停止の前に鳴っていた音源は、再開から60 ms後には何も出していないはず
+        window.w = setInterval(() => { const a = window.toron.audio; if (q.watch && a.now > q.back + 0.06) { clearInterval(window.w); window.watching = true; window.old = window.rec.slice(0, q.from) } }, 2) }, { wave, when, ms })
+      await clearing(p, id); await settledAt(p)
+      out.push(await p.evaluate(([id, when, ms]) => { const a = window.toron.audio, q = window.last, on = a.melts.filter(m => m.cut === undefined); return { id, when, ms, phase: q.phase, takes: a.melts.map(m => m.take + (m.cut === undefined ? '' : '取消')), waves: on.length, distinct: new Set(on.map(m => m.wave)).size, old: Math.max(0, ...(window.old ?? []).map(r => r.loud)), lead: on.map((m, i) => Math.round((window.shown[i] - m.ctxSec) * 1000)), left: a.pouring.length, room: Math.round(window.seen[q.wave - 1] - q.run), wave: q.wave } }, [id, when, ms]))
+    }
+    await p.context().close(); return out
+  }
+  const all = [], ways = ['直前', '直後', '消えた直後']
+  for (const ms of [60, 250]) for (const when of ways) { all.push(['rear-corner', 1, when, ms]); all.push(['cascade', 2, when, ms]) }
+  // 入れ直した音は、残り時間から決めた 50 ms 前か、間に合わなければ時計が起きた瞬間に鳴る。時計は約10 ms刻みで進む。
+  // 止めていた時間を足し込めば 100 ms を超える
+  const inTime = r => { const d = r.lead[r.wave - 1]; return d < 100 && d >= Math.min(50, r.room) - 12 }
+  const rows = (await Promise.all([0, 1, 2].map(k => run(all.filter((_, i) => i % 3 === k))))).flat()
+  for (const r of rows) {
+    const n = r.id === 'cascade' ? 2 : 1, early = r.when !== '消えた直後' ? 'impact' : 'squeeze'
+    ok(`${r.id} 鳴り始める${r.when}に${r.ms} ms停止: 1波に1回だけ鳴り、前の音は残らない`.replace('鳴り始める消えた', '消えた'), r.phase === early && r.waves === n && r.distinct === n && r.old < 1e-4 && r.left === 0 && (r.when !== '直前' || inTime(r)), `素材 ${r.takes.join()} 前の音 ${r.old.toFixed(5)} 先回り ${r.lead.join()}ms${r.when === '直前' ? ` 時計が起きてから消えるまで ${r.room}ms` : ''}`)
+  }
+}
+
+/** 溶けている途中で止めたら、くぼみ・膜・糸・塊の見た目もそのまま保つ */
+async function frozen() {
+  const p = await open({ viewport: { width: 700, height: 500 } })
+  await p.keyboard.press('Shift')
+  for (const at of [52, 56]) {
+    await clearing(p, 'cascade')
+    const r = await p.evaluate(async at => {
+      const t = window.toron, v = t.view, step = t.stage.step.bind(t.stage), wait = ms => new Promise(r => setTimeout(r, ms)), frame = () => new Promise(r => requestAnimationFrame(r))
+      await new Promise(done => { t.stage.step = () => { const c = step(); if (t.stage.melt?.steps === at) { delete t.stage.step; t.setPaused(true); done() } return c } })
+      await frame(); await frame()
+      const look = () => JSON.stringify([t.stage.melt.steps, v.dents.count, [...v.dents.a.slice(0, v.dents.count * 4)], [...v.dents.b.slice(0, v.dents.count * 4)], v.flows.map(f => f.parts.map(p => [p.fade, p.data.pos.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)])), [...v.views.values()].map(w => [w.fade, w.press, w.morph, w.pos.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)])])
+      const a = look(), n = v.dents.count; await wait(500); const b = look(), steps = t.stage.melt.steps
+      t.setPaused(false); while (t.stage.melt?.steps >= at) await wait(4)
+      return { same: a === b, n, steps, after: v.dents.count }
+    }, at)
+    await settledAt(p)
+    ok(`溶けて${at}刻み目で止めると、くぼみ・膜・糸・塊の形が500 ms後も同じ`, r.same && r.n > 0 && r.steps >= at, JSON.stringify(r))
+  }
+  ok('再開後はくぼみも戻り、最後まで進む', await p.evaluate(() => window.toron.view.dents.count === 0 && window.toron.game.cleared === 2), await board(p))
+}
+
 /** 描画が30 fpsでも、同じ盤面・同じ溶け方・同じ接触になる */
 async function half() {
   const run = async fps => {
@@ -308,7 +381,8 @@ async function noShow() {
 async function toy() {
   const p = await open({ viewport: { width: 1000, height: 700 } })
   await p.click('#toy'); await p.waitForTimeout(800)
-  await p.evaluate(() => { window.toron.audio.stats.length = 0 })
+  // 端末の申告遅延が小さくても検査が空振りしないよう、先読みを必ず働かせる
+  const own = await p.evaluate(() => { const t = window.toron, a = t.audio; a.stats.length = 0; const r = { 申告遅延: a.latencyMs, 先回り: a.leadSec(t.frameSec) * 1000, 先回り60Hz: a.leadSec(1 / 60) * 1000 }; a.leadSec = () => 0.05; return r })
   for (let i = 0; i < 10; i++) {
     await p.keyboard.press('Space')
     // 待ち時間ではなく物理の時計で、着地から約1秒を待つ
@@ -318,10 +392,10 @@ async function toy() {
   const main = st.filter(s => s[1] > .3), near = st.filter((s, i) => i && s[0] - st[i - 1][0] < .06 && Math.min(s[1], st[i - 1][1]) > .1)
   ok('10回落として強い音は10回', main.length === 10, JSON.stringify(main.map(s => [+s[1].toFixed(2), s[2]])))
   ok('同じ実音が続かず、細かい連打もない', main.every((s, i) => !i || s[2] !== main[i - 1][2]) && near.length === 0)
-  const sync = await p.evaluate(() => { const a = window.toron.audio; return { 申告遅延: a.latencyMs, 先回り: a.leadSec(window.toron.frameSec) * 1000, 先回り60Hz: a.leadSec(1 / 60) * 1000, 予約: a.stats.filter(s => s.power > .3) } })
-  const miss = sync.予約.map(foretoldError)
-  if (sync.先回り > 0) ok('予測精度: 全ての予約が実際の接触に変わり、時刻の差は12ms以内', miss.length === 10 && miss.every(d => d !== null && Math.abs(d) < 12), `差ms ${miss.map(d => d === null ? '接触なし' : +d.toFixed(1)).join()}`)
-  else ok('先回りなし(出力遅延の申告が小さい)では予約しない', sync.予約.every(s => s.foretold === undefined))
+  const booked = await p.evaluate(() => { const a = window.toron.audio; delete a.leadSec; return a.stats.filter(s => s.power > .3) })
+  const miss = booked.map(foretoldError), sync = own
+  ok('予測精度: 10回とも先に予約した', booked.length === 10 && booked.every(s => Number.isFinite(s.foretold)), `${booked.filter(s => Number.isFinite(s.foretold)).length}件`)
+  ok('予測精度: 全ての予約が実際の接触に変わり、時刻の差は12ms以内', miss.length === 10 && miss.every(d => d !== null && Math.abs(d) < 12), `差ms ${miss.map(d => d === null ? '接触なし' : +d.toFixed(1)).join()}`)
   console.log(`      参考(端末の画音同期は未測定): 申告遅延 ${sync.申告遅延.toFixed(1)}ms 先回り ${sync.先回り.toFixed(1)}ms 60Hz画面なら ${sync.先回り60Hz.toFixed(1)}ms`)
   const pans = []
   for (let k = 0; k < 4; k++) { pans.push(await p.evaluate(() => { const h = window.toron.hear([3.5, .5, 2]); return [+h.pan.toFixed(2), +h.depth.toFixed(2)] })); await p.keyboard.press('d'); await p.waitForTimeout(1100) }
@@ -329,9 +403,14 @@ async function toy() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { desktop, moveSilent, touch, fixtures, toy, noShow, melt, half, fallback }, only = process.env.ONLY
+const all = { desktop, moveSilent, touch, fixtures, toy, noShow, melt, half, fallback, pauses, frozen }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'touch'], ['fixtures', 'toy', 'noShow'], ['melt', 'fallback'], ['half']]) done.push(...await Promise.allSettled(set.map(n => all[n]())))
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'touch'], ['fixtures', 'toy', 'noShow'], ['melt', 'fallback', 'frozen'], ['pauses'], ['half']]) {
+  done.push(...await Promise.allSettled(set.map(n => all[n]())))
+  // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
+  const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)
+  await Promise.all(left.map(c => c.close()))
+}
 for (const r of done) if (r.status === 'rejected') ok('完走', false, String(r.reason).slice(0, 400))
 console.log(bad ? `失敗 ${bad}` : 'すべて通過')
 await browser.close()

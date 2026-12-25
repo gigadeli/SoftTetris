@@ -4,6 +4,7 @@ import type { Axis } from '../game/types'
 import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
 import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
+import { landingsAhead, meltAhead } from './ahead'
 import { ICONS } from './icons'
 import { Stage, guideCells, occluders } from './stage'
 import { load, save } from './store'
@@ -58,8 +59,6 @@ export class App {
   private seenFrames = 0
   private sayTimer = 0
   private skipOver = false
-  /** 次の消去の音を、もう予約したか */
-  private poured = false
 
   constructor(readonly lab = false) {
     this.audio = new JellyAudio(p => this.hear(p))
@@ -93,7 +92,7 @@ export class App {
 
   show(s: Screen): void {
     this.screen = s
-    this.paused = this.over = this.skipOver = this.poured = false
+    this.paused = this.over = this.skipOver = false
     $('start').classList.toggle('open', s === 'start')
     $('paused').classList.remove('open'); $('over').classList.remove('open')
     this.bars()
@@ -175,7 +174,7 @@ export class App {
     if (this.over || this.paused === on) return
     this.paused = on
     $('paused').classList.toggle('open', on)
-    if (on) { this.audio.pause(); this.poured = false; $('resume').focus({ preventScroll: true }) }
+    if (on) { this.audio.pause(); $('resume').focus({ preventScroll: true }) }
     else { this.audio.resume(); this.acc = 0 }
   }
 
@@ -367,8 +366,7 @@ export class App {
       this.stage.handle(e, this.game)
       if (e.type === 'spawn') this.tint(e.piece.color)
       else if (e.type === 'clear') {
-        if (!this.poured && this.speed === 1) this.audio.dissolve(e.wave.layers.length)
-        this.poured = false
+        if (this.speed === 1) this.audio.dissolve(this.game.tickCount, e.wave.layers.length)
         this.bump('cleared', this.game.cleared); this.bump('chain', this.game.bestChain)
       } else if (e.type === 'over') this.finish()
     }
@@ -423,17 +421,16 @@ export class App {
         this.advance()
         if (++n >= 16) { this.acc = 0; break }
       }
-      // 出力の遅れを見込んで、見えている着地の音を先に予約する
       const lead = this.speed === 1 && this.screen !== 'start' ? this.audio.leadSec(this.frameSec) : 0
-      if (lead > 0) this.audio.expect(this.stage.world.soon(lead + Math.max(0.02, this.frameSec * 1.5)), lead)
-      if (lead > 0 && !this.poured && this.screen === 'game') {
-        const next = this.game.upcoming, inSec = next ? (next.ticks * 2 - (this.half ? 0 : 1)) * h : 0
-        if (next && inSec <= lead + Math.max(0.02, this.frameSec * 1.5)) this.poured = this.audio.dissolve(next.layers, this.audio.now + Math.max(0, inSec - lead))
-      }
+      landingsAhead(this.audio, this.stage, lead, this.frameSec)
+      if (this.screen === 'game') meltAhead(this.audio, this.game, this.half, lead, this.frameSec)
     }
     this.stage.prewarm()
     this.guides()
-    this.view.render(Math.min(raw, 0.1), Math.min(1, this.acc / h))
+    // 視点はいつでも動く。くぼみや濃さの変化は遊びの時計に合わせ、一時停止で一緒に止める。
+    // 速度0は確認用の手送りなので止めず、その刻みの形に落ち着かせる
+    const dt = Math.min(raw, 0.1)
+    this.view.render(dt, Math.min(1, this.acc / h), running ? dt * (this.speed || 1) : 0)
     this.cpuTimes.push(performance.now() - t0)
     this.frameTimes.push(raw * 1000)
     if (this.frameTimes.length > 20000) { this.frameTimes.splice(0, 10000); this.cpuTimes.splice(0, 10000) }

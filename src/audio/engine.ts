@@ -59,8 +59,13 @@ type Voice = {
   fresh: boolean
   stat: AudioStat
 }
-/** 途中で引ける、鳴らしっぱなしの音 */
-type Loose = { src: AudioBufferSourceNode; gain: GainNode; end: number }
+/** 途中で引ける、鳴らしっぱなしの音。from は鳴り始め */
+type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number }
+/**
+ * 1回の消去で鳴らす溶ける音。予約から画面の消去までをまたいで持ち、途中で止めても1波に1回だけ、同じ素材で鳴らす。
+ * set は予約したか鳴らした、shown は画面でもう消えた。
+ */
+type Wave = { key: number; layers: number; take?: number; set: boolean; shown: boolean; seeds: readonly number[]; stat?: MeltStat }
 
 /**
  * contactSec は物理の時計での接触、ctxSec は鳴らし始め。
@@ -68,8 +73,8 @@ type Loose = { src: AudioBufferSourceNode; gain: GainNode; end: number }
  * 触れなかった予約は、id が負のまま contactSec と actual が空で残る。
  */
 export type AudioStat = { id: number; contactSec: number | undefined; ctxSec: number; power: number; takes: number; mass: number; peels?: number; stick?: number; foretold?: number; actual?: number }
-/** 層が溶ける音の記録。take は素材の番号で、-1 は以前の消去音で代えたもの */
-export type MeltStat = { ctxSec: number; layers: number; take: number }
+/** 層が溶ける音の記録。take は素材の番号で、-1 は以前の消去音で代えたもの。鳴り始める前に取り消した予約には、その時刻が cut に入る */
+export type MeltStat = { wave: number; ctxSec: number; layers: number; take: number; cut?: number }
 
 /** 接触の記録だけを入力にして鳴らす。入力操作や描画フレームからは鳴らさない。 */
 export class JellyAudio {
@@ -97,6 +102,7 @@ export class JellyAudio {
   /** 足した音だけの乱数。着地音の並びには触れない */
   private extraSeed = 4177
   private lastMelt = -1
+  private wave: Wave | null = null
   private pouring: Loose[] = []
   private sticking: Loose[] = []
   /** 溶ける音が前に出ている間。粘りは重ねない */
@@ -241,25 +247,44 @@ export class JellyAudio {
   setVolume(v: number): void { this.volume = v; this.applyLevel() }
   setMuted(m: boolean): void { this.muted = m; this.applyLevel() }
 
+  private halting = 0
   /** 短くフェードして止める。鳴っていた音は捨て、復帰時にまとめて鳴らさない */
   pause(): void {
     if (this.suspended) return
     this.suspended = true
+    this.hush()
     this.applyLevel(0.025)
     const live = this.ctx as AudioContext | null
-    window.setTimeout(() => { if (this.suspended) { this.reset(); void live?.suspend() } }, 140)
+    this.halting = window.setTimeout(() => { this.quiet(); void live?.suspend() }, 140)
   }
   resume(): void {
     if (!this.suspended) return
     this.suspended = false
+    window.clearTimeout(this.halting)
     void (this.ctx as AudioContext | null)?.resume()
     this.applyLevel(0.04)
+    // 画面ではもう消えたのに鳴り始める前だった音は、ここで続ける。消える前のものは、残り時間から予約し直される
+    if (this.wave?.shown && !this.wave.set) this.play(this.wave, this.now)
   }
-  reset(): void {
+  /** 場面を替える。止めた波を次の遊びへ持ち越さない */
+  reset(): void { this.quiet(); this.wave = null }
+  private quiet(): void {
     for (const v of this.voices.values()) this.close(v, 0.02)
     this.voices.clear()
     if (!this.ctx) return
-    this.fade(this.pouring, 0.02, this.now); this.fade(this.sticking, 0.02, this.now)
+    this.hush(); this.fade(this.sticking, 0.02, this.now)
+  }
+  /** 溶ける音を止める。鳴り始める前なら予約ごと取り消し、鳴り始めていれば短く引いて、鳴らし終えたことにする */
+  private hush(): void {
+    const now = this.now, w = this.wave
+    for (const l of [...this.pouring]) if (l.from >= now) {
+      l.src.onended = null
+      l.src.stop(); l.gain.disconnect()
+      this.pouring.splice(this.pouring.indexOf(l), 1)
+      if (w?.stat && w.stat.ctxSec === l.from) { w.stat.cut = now; w.set = false }
+    }
+    this.fade(this.pouring, 0.02, now)
+    if (w?.set && w.take! >= 0) this.lastMelt = w.take!
     this.meltFrom = -9
   }
 
@@ -532,7 +557,7 @@ export class JellyAudio {
     g.gain.linearRampToValueAtTime(level, now + 0.03)
     src.connect(g).connect(v.out)
     src.start(now)
-    this.hold(this.sticking, { src, gain: g, end: now + buf.duration / rate })
+    this.hold(this.sticking, { src, gain: g, from: now, end: now + buf.duration / rate })
     v.stat.stick = now
   }
 
@@ -569,23 +594,48 @@ export class JellyAudio {
   }
 
   /**
-   * 層が溶ける音。1波に一度だけ、粘りから気泡、糸の切れ際までが入った実録を等速で鳴らす。
-   * 層が増えても重ねず、わずかに大きくするだけ。面全体の音なので中央に置く。鳴らしたら true
+   * 次の消去の音を、画面より先に予約する。key は波を見分ける番号(消える刻み)で、毎フレーム呼んでも予約は1回。
+   * 着地音の乱数には触れない。実録が読めていなければ予約せず、画面で消えたときに以前の消去音を鳴らす。
    */
-  dissolve(layers: number, at?: number): boolean {
-    const ctx = this.ctx
-    if (!ctx || !this.ready || this.suspended) return false
-    const now = Math.max(at ?? 0, ctx.currentTime)
-    // 以前の消去音が引いていた乱数の数。着地音の並びを変えないため、いつも同じだけ進める
-    const seeds = [0, 0, 0, 0].map(() => this.rnd() * 2.2)
+  foresee(key: number, layers: number, at: number): void {
+    if (!this.ctx || !this.ready || this.suspended || !this.pours.length) return
+    const w = this.waveOf(key, layers)
+    // 長く止めた後は、音の時計が起きるまで数十ms掛かる。起きるのを見てから入れると間に合わないので、起きた瞬間に鳴るよう入れておく
+    if (!w.set) this.play(w, this.ctx.state === 'running' ? Math.max(at, this.now) : this.now)
+  }
+
+  /** 画面で層が消えた。予約した音があれば任せ、なければここで鳴らす。1波に一度だけ呼ぶ */
+  dissolve(key: number, layers: number, at = 0): void {
+    if (!this.ctx || !this.ready || this.suspended) return
+    const w = this.waveOf(key, layers)
+    // 以前の消去音が引いていた乱数の数。着地音の並びを変えないため、鳴らす音や予約の早さによらず、ここで同じだけ進める
+    w.seeds = [0, 0, 0, 0].map(() => this.rnd() * 2.2)
+    w.shown = true
+    if (!w.set) this.play(w, Math.max(at, this.now))
+    if (w.take! >= 0) this.lastMelt = w.take!
+  }
+
+  private waveOf(key: number, layers: number): Wave {
+    return this.wave?.key === key ? this.wave : (this.wave = { key, layers, set: false, shown: false, seeds: [] })
+  }
+
+  /**
+   * 粘りから気泡、糸の切れ際までが入った実録を等速で鳴らす。
+   * 層が増えても重ねず、わずかに大きくするだけ。面全体の音なので中央に置く
+   */
+  private play(w: Wave, now: number): void {
+    const ctx = this.ctx!, { layers } = w
+    w.set = true
     this.fade(this.sticking, 0.05, now)
     this.meltFrom = now
-    const from = this.pours.map((_, i) => i).filter(i => i !== this.lastMelt)
-    const take = !this.pours.length ? -1 : this.lastMelt < 0 ? 0 : from[Math.floor(this.extra() * from.length)]!
-    this.melts.push({ ctxSec: now, layers, take })
+    if (w.take === undefined) {
+      const from = this.pours.map((_, i) => i).filter(i => i !== this.lastMelt)
+      w.take = !this.pours.length ? -1 : this.lastMelt < 0 ? 0 : from[Math.floor(this.extra() * from.length)]!
+    }
+    const take = w.take
+    this.melts.push((w.stat = { wave: w.key, ctxSec: now, layers, take }))
     if (this.melts.length > 64) this.melts.shift()
-    if (take < 0) { this.breath(layers, now, seeds); return true }
-    this.lastMelt = take
+    if (take < 0) { this.breath(layers, now, w.seeds); return }
     const src = ctx.createBufferSource(), g = ctx.createGain(), send = ctx.createGain(), mid = ctx.createStereoPanner()
     src.buffer = this.pours[take]!
     g.gain.value = AUDIO.melt * AUDIO.meltLayer ** (Math.min(3, layers) - 1)
@@ -594,8 +644,7 @@ export class JellyAudio {
     src.connect(g).connect(mid).connect(this.bus)
     mid.connect(send).connect(this.room)
     src.start(now)
-    this.hold(this.pouring, { src, gain: g, end: now + src.buffer.duration })
-    return true
+    this.hold(this.pouring, { src, gain: g, from: now, end: now + src.buffer.duration })
   }
 
   /** 実録が読めなかったときの、淡く短い息。落下音を覆わない大きさにとどめる */
@@ -620,7 +669,7 @@ export class JellyAudio {
       src.playbackRate.linearRampToValueAtTime(rate * 1.8, now + 0.2)
       src.connect(f)
       src.start(now, seeds[i]!); src.stop(now + 0.5)
-      this.hold(this.pouring, { src, gain: g, end: now + 0.5 })
+      this.hold(this.pouring, { src, gain: g, from: now, end: now + 0.5 })
     })
   }
 

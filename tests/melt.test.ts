@@ -1,56 +1,55 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { Stage } from '../src/app/stage'
-import { fallTicks, Game } from '../src/game/game'
-import { ROTATIONS, type ShapeName } from '../src/game/shapes'
+import { fallTicks } from '../src/game/game'
 import type { V3 } from '../src/game/types'
 import type { SoftBody } from '../src/physics/body'
 import { buildSurface } from '../src/physics/shape'
 import { Skin } from '../src/physics/skin'
-import type { Contact } from '../src/physics/world'
-import { curve, density, Melt, type Pour } from '../src/render/melt'
-import type { JellyRenderer } from '../src/render/renderer'
-import { LOOK, MELT, QUALITY, RULES } from '../src/tuning'
+import { curve, density, Draft, FILM_END, Melt, type Few, type MeltMesh, type Plan, type Pour } from '../src/render/melt'
+import { LOOK, MELT, QUALITY, RULES, type QualityName } from '../src/tuning'
+import { cases, key, play, type Play } from './scene'
 
-type Case = { id: string; layers: string[][]; shape: ShapeName; local: V3[]; originXZ: [number, number]; expected: { landingY: number; clearWaves: number[][]; remaining: V3[] } }
-const cases = (JSON.parse(readFileSync(new URL('../handoff/cases.json', import.meta.url), 'utf8')) as { drops: Case[] }).drops
-const key = (a: readonly V3[]): string => a.map(v => v.join()).sort().join(' ')
-
-/** 固定例を本番と同じ順で進める。描画へ渡る呼び出しだけを記録する */
-function play(id: string) {
-  const c = cases.find(q => q.id === id)!, g = new Game(3), pours: Pour[] = [], calls: string[] = []
-  const view = new Proxy({}, { get: (_, n: string) => (a: unknown) => { calls.push(n); if (n === 'pour') pours.push(a as Pour) } }) as unknown as JellyRenderer
-  const s = new Stage(view), log: { at: number; k: Contact }[] = []
-  c.layers.forEach((L, y) => L.forEach((row, z) => { for (let x = 0; x < 4; x++) if (row[x] === '#') {
-    const cells: V3[] = [[x, y, z]]; if (row[x + 1] === '#') cells.push([++x, y, z])
-    const b = g.board.add(cells, y % 6); s.place(b.id, b.cells, b.color)
-  } }))
-  const goal = key(c.local.map(v => [v[0] + c.originXZ[0], v[1] + c.expected.landingY, v[2] + c.originXZ[1]]))
-  const back = g.drain()
-  let last: ReturnType<Game['drain']> = []
-  find: for (const mat of ROTATIONS) for (let x = 0; x < 4; x++) for (let z = 0; z < 4; z++) {
-    g.hold(c.shape, 0, { mat, x, z }); last = g.drain()
-    const t = g.target()
-    if (t && key(t.cells) === goal) break find
-  }
-  for (const e of [...back, ...last]) s.handle(e, g)
-  const t = {
-    c, g, s, pours, calls, log, clears: [] as number[], refalls: [] as number[], far: 0,
-    tick(): void {
-      g.tick()
-      for (const e of g.drain()) { s.handle(e, g); if (e.type === 'clear') t.clears.push(g.tickCount); if (e.type === 'refall') { t.refalls.push(g.tickCount); t.far = Math.max(...e.wave.fragments.map(f => f.drop)) } }
-      s.follow(g.piece)
-      for (let i = 0; i < 2; i++) for (const k of s.step()) log.push({ at: g.tickCount, k })
-    },
-    until(f: () => boolean, max = 600): void { while (!f()) { if (!max--) throw new Error(`${id} が終わらない`); t.tick() } },
-  }
-  t.until(() => g.tickCount > 60); g.release(false)
-  return t
-}
-const pour = (p: Pour, quality: 'high' | 'medium' | 'low' = 'high'): Melt => new Melt(p, LOOK.faceParams[QUALITY[quality].mesh], QUALITY[quality].fineMelt, [0.5, 0.866], { ...QUALITY[quality] }, (body: SoftBody, parent) => {
+/** 1段目と3段目が同時に消え、間の2段目が残る。1手では作れず、連鎖の途中でだけ起こりうる */
+const between = { id: '間に残る層', layers: [['####', '####', '####', '####'], ['..##', '####', '####', '####'], ['####', '####', '####', '####'], ['....', '.#..', '....', '...#']] }
+const EYE = [0.5, 0.866] as const
+const pour = (p: Pour, quality: QualityName = 'high', ready?: Draft): Melt => new Melt(p, LOOK.faceParams[QUALITY[quality].mesh], QUALITY[quality].fineMelt, EYE, { ...QUALITY[quality] }, (body: SoftBody, parent) => {
   const surf = buildSurface(body.cells, LOOK.faceParams[QUALITY[quality].mesh], parent)
   return { surf, skin: new Skin(body, surf, `${quality}/${body.cells.join(';')}/${parent?.join(';')}`) }
-})
+}, ready)
+
+/** 何波目かの消去まで進め、溶ける形と、着地か再落下のときに渡された下ごしらえを返す */
+function wave(of: string | typeof between, n: number): { t: Play; p: Pour; plan: Play['plans'][number] } {
+  const t = play(of)
+  t.until(() => t.pours.length === n)
+  return { t, p: t.pours[n - 1]!, plan: t.plans[n - 1]! }
+}
+
+/** 実際に描かれる面積。膜は画面と同じく、ぬれていない側を三角形の途中で切り落とす */
+function area({ pos, wet, index, shown }: MeltMesh, from = 0, to = index.length): number {
+  let sum = 0
+  if (!shown) return 0
+  for (let i = from; i < to; i += 3) {
+    const poly: number[] = []
+    for (let e = 0; e < 3; e++) {
+      const a = index[i + e]!, b = index[i + ((e + 1) % 3)]!, u = wet[a]!, v = wet[b]!
+      if (u >= 0) poly.push(pos[a * 3]!, pos[a * 3 + 1]!, pos[a * 3 + 2]!)
+      if (u >= 0 !== v >= 0) for (let k = 0; k < 3; k++) poly.push(pos[a * 3 + k]! + ((pos[b * 3 + k]! - pos[a * 3 + k]!) * u) / (u - v))
+    }
+    for (let k = 6; k < poly.length; k += 3) {
+      const [x, y, z] = [0, 1, 2].map(q => poly[k - 3 + q]! - poly[q]!) as [number, number, number], [X, Y, Z] = [0, 1, 2].map(q => poly[k + q]! - poly[q]!) as [number, number, number]
+      sum += Math.hypot(y * Z - z * Y, z * X - x * Z, x * Y - y * X) / 2
+    }
+  }
+  return sum
+}
+const RING = 21 * 14, TRIS = 20 * 14 * 6
+/** 糸としずくを一つずつ、描かれている面積と範囲で返す */
+function parts(m: Melt) {
+  return m.films.flatMap(f => [...f.strands.map(strand => ({ strand })), ...f.beads.map(bead => ({ bead })), ...f.drips.map(drip => ({ drip }))].map((what, i) => {
+    const d = f.drops!, v = d.pos.subarray(i * RING * 3, (i + 1) * RING * 3), axis = (k: number) => { let lo = 1e9, hi = -1e9; for (let q = k; q < v.length; q += 3) { lo = Math.min(lo, v[q]!); hi = Math.max(hi, v[q]!) } return [lo, hi] as const }
+    const size = area(d, i * TRIS, (i + 1) * TRIS)
+    return { ...what as { strand?: typeof f.strands[number]; bead?: typeof f.beads[number]; drip?: typeof f.drips[number] }, sheet: f.sheet, size, x: axis(0), y: axis(1), z: axis(2) }
+  }))
+}
 
 describe('溶ける形', () => {
   it('厚みは指示の時刻を通り、逆戻りしない', () => {
@@ -88,8 +87,8 @@ describe('溶ける形', () => {
             if (film && y < S.y0 - MELT.droop - 0.06) throw new Error(`垂れすぎ t=${s / 4} ${y - S.y0}`)
           }
         }
-        // 退くふちが通り過ぎる前は、面が飛ばない。1/4 tick で動く距離を見る
-        if (s / 4 < MELT.dry[0]) for (let k = 0; k < f.mesh.pos.length; k++) if (f.mesh.wet[Math.floor(k / 3)]! > 0) jump = Math.max(jump, Math.abs(f.mesh.pos[k]! - before[n]![k]!))
+        // ふちが薄くなり始める前は、面が飛ばない。1/4 tick で動く距離を見る。その先は面積で見る
+        if (s / 4 < MELT.film[0][0]) for (let k = 0; k < f.mesh.pos.length; k++) if (f.mesh.wet[Math.floor(k / 3)]! > 0) jump = Math.max(jump, Math.abs(f.mesh.pos[k]! - before[n]![k]!))
       }
       before = m.films.map(f => f.mesh.pos.slice())
     }
@@ -105,6 +104,92 @@ describe('溶ける形', () => {
     const m = pour(t.pours[0]!)
     expect(m.sheets.length).toBe(1)
     expect([m.sheets[0]!.y0, m.sheets[0]!.y1]).toEqual([0, 2])
+  })
+
+  for (const [of, n] of [['rear-corner', 1], ['two-at-once', 1], ['cascade', 1], ['cascade', 2], [between, 1]] as const) for (const quality of ['high', 'low'] as const) {
+    const name = typeof of === 'string' ? of : of.id
+    it(`${name} ${n}波目 ${quality}: 膜は少しずつ退いてしずくに引き継がれ、何も残らない`, () => {
+      const { t, p } = wave(of, n), m = pour(p, quality), q = QUALITY[quality]
+      expect(t.clears.length).toBe(n)
+      if (of === between) expect(m.sheets.map(s => [s.y0, s.y1]).sort()).toEqual([[0, 1], [2, 3]])
+      const total = (k: 'strands' | 'beads' | 'drips' | 'loose') => m.sheets.reduce((s, f) => s + (k === 'loose' ? f.loose : f[k].length), 0)
+      expect(total('strands')).toBeLessThanOrEqual(q.strings); expect(total('beads')).toBeLessThanOrEqual(q.beads)
+      expect(total('drips')).toBeLessThanOrEqual(q.drips); expect(total('loose')).toBeLessThanOrEqual(q.loose)
+      // 離れた2枚でも、片方だけがしずくを使い切らない
+      for (const s of m.sheets) expect(s.beads.length).toBeGreaterThan(0)
+      const film = () => m.films.reduce((s, f) => s + area(f.mesh), 0)
+      m.update(18)
+      const full = film(), seen = new Map<unknown, number>()
+      let last = full, steep = 0
+      for (let at = 18; at < MELT.end; at += 0.25) {
+        m.update(at)
+        const now = film(), all = parts(m)
+        // 1 tick で消えるのは膜の2割ほどまで。増えもしない
+        steep = Math.max(steep, (last - now) / full); expect(now).toBeLessThan(last + full * 0.01); last = now
+        for (const b of all) {
+          if (b.size > 1e-4) seen.set(b.strand ?? b.bead ?? b.drip, at)
+          // しずくは生まれてから消えるまで途切れない
+          if (b.bead && at > b.bead.from + 0.5 && at < b.bead.gone - 1.2) expect(b.size, `しずくが見えない t=${at}`).toBeGreaterThan(0.02 * (b.bead.r / MELT.bead) ** 2)
+          if (!b.strand || b.size < 1e-4) continue
+          // 糸の下端は、膜の表・残ったしずく・ぶら下がる雫のどれかにつながっている
+          const { strand: s, sheet: S } = b, o = S.at(s.ix, s.iz), foot = b.y[0]
+          const on = S.wet[o]! > 0 && foot < S.y0 + S.bot[o]! * 0.4 + S.thick[o]! + 1e-3
+          const held = all.some(d => d.size > 1e-4 && (s.hang ? d.drip === s.hang : !!d.bead && d.sheet === S) && d.x[0] - 0.02 < b.x[1] && d.x[1] + 0.02 > b.x[0] && d.z[0] - 0.02 < b.z[1] && d.z[1] + 0.02 > b.z[0] && foot < d.y[1] + 0.03 && b.y[1] > d.y[0])
+          expect(on || held, `糸の下端が浮いた t=${at} ${foot}`).toBe(true)
+          if (at < s.snap - 0.3) expect(b.y[1]).toBeGreaterThanOrEqual(S.y1)
+          else if (at > s.snap + 2) expect(b.y[1]).toBeLessThan(S.y1 - 0.1)
+        }
+        // 膜が退ききっても、支えの上にはしずくが残っている
+        if (at >= FILM_END && at < 31) expect(all.filter(b => b.bead && b.size > 0.01).length).toBeGreaterThan(0)
+      }
+      expect(steep * 4).toBeLessThan(0.22)
+      expect(last).toBe(0)
+      // 糸・しずく・雫のすべてが一度は現れ、終わりには残らない
+      expect(seen.size).toBe(total('strands') + total('beads') + total('drips'))
+      m.update(MELT.end)
+      for (const b of parts(m)) expect(b.size).toBeLessThan(1e-4)
+    })
+
+    it(`${name} ${n}波目 ${quality}: 先に下ごしらえしても、その場で作るのと同じ形になる`, () => {
+      const { p, plan: [plan, bodies] } = wave(of, n), q = QUALITY[quality], params = LOOK.faceParams[q.mesh]
+      const ready = new Draft(plan, params, q.fineMelt, EYE, q)
+      bodies.forEach((b, i) => ready.still(i, buildSurface(b.cells, params, b.parent), b.body))
+      const a = pour(p, quality, ready), b = pour(p, quality)
+      expect(a.sheets).toBe(ready.sheets)       // 鍵が合い、作り置きが使われた
+      let far = 0
+      for (const at of [0, 6, 14, 20, 23, 25, 26.5, 29, 33]) {
+        a.update(at); b.update(at)
+        for (const [i, f] of a.films.entries()) for (const [u, v] of [[f.mesh, b.films[i]!.mesh], [f.drops, b.films[i]!.drops]] as const) {
+          expect(u?.shown).toBe(v?.shown)
+          if (u) for (let k = 0; k < u.pos.length; k++) far = Math.max(far, Math.abs(u.pos[k]! - v!.pos[k]!))
+        }
+      }
+      expect(far).toBeLessThan(0.004)
+    })
+  }
+
+  // 消える中段の真上に塊が残り、その真下が空いた列。糸の先には雫がぶら下がる
+  const ring = (y: number, holes: readonly string[]): V3[] => Array.from({ length: 16 }, (_, i): V3 => [i % 4, y, i >> 2]).filter(c => !holes.includes(`${c[0]},${c[2]}`))
+  const HOLES = ['3,3', '0,3', '3,0', '0,0'], solo = (y: number, at: readonly string[]) => at.map(h => { const [x, z] = h.split(',').map(Number) as [number, number]; return { cells: [[x, y, z]] as V3[] } })
+  const plans: Record<string, Plan> = {
+    'すべて空洞の上': { gone: [{ cells: ring(1, []), color: 0 }], left: [{ cells: ring(0, HOLES) }, ...solo(2, HOLES)] },
+    '支えのある列もある': { gone: [{ cells: ring(1, []), color: 0 }], left: [{ cells: ring(0, HOLES) }, ...solo(2, [...HOLES, '1,1', '2,2'])] },
+    '離れた2枚': { gone: [{ cells: ring(1, []), color: 0 }, { cells: ring(3, []), color: 1 }], left: [{ cells: ring(0, HOLES) }, ...solo(2, HOLES), ...solo(4, HOLES)] },
+  }
+  for (const [name, plan] of Object.entries(plans)) for (const quality of ['high', 'medium', 'low'] as const) it(`${name} ${quality}: 糸の先の雫も合わせて、上限を超えない`, () => {
+    const q: Few = QUALITY[quality], d = new Draft(plan, LOOK.faceParams[QUALITY[quality].mesh], QUALITY[quality].fineMelt, EYE, { ...q })
+    const strands = d.sheets.flatMap(s => s.strands.map(t => ({ s, t }))), drips = d.sheets.flatMap(s => s.drips), hung = strands.filter(({ t }) => t.hang)
+    expect(strands.length).toBeLessThanOrEqual(q.strings); expect(strands.length).toBeGreaterThan(0)
+    expect(drips.length).toBeLessThanOrEqual(q.drips)
+    expect(d.sheets.reduce((n, s) => n + s.loose, 0)).toBe(drips.length - hung.length); expect(drips.length - hung.length).toBeLessThanOrEqual(q.loose)
+    // 足元が空いた糸には、必ず雫が下がっている
+    for (const { s, t } of strands) {
+      const c = [Math.floor(t.x), s.y0 - 1, Math.floor(t.z)].join(), firm = plan.left.some(l => l.cells.some(v => v.join() === c))
+      expect(!!t.hang).toBe(!firm)
+      if (t.hang) expect(s.drips).toContain(t.hang)
+    }
+    // 支えのある列が使えるなら、雫が足りなくても糸は減らさない
+    if (name === '支えのある列もある') expect(strands.length).toBe(q.strings)
   })
 
   it('糸は切れるまで塊の底と液面をつなぎ、切れると上端が先に離れる', () => {
