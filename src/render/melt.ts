@@ -2,7 +2,8 @@ import type { V3 } from '../game/types'
 import type { SoftBody } from '../physics/body'
 import { ISO, step5, type Surface } from '../physics/shape'
 import type { Skin } from '../physics/skin'
-import { LOOK, MELT, RULES } from '../tuning'
+import { MELT, RESIDUE, RULES } from '../tuning'
+import { Bed, cellOf, depthOf, ease, Field, FLOAT, jitter, mix, SHORE, shoulder, Swarm, type Ground } from './liquid'
 
 /** 消える層の受け渡し。steps は消去からの120 Hz刻みで、止めれば溶けるのも止まる */
 export type Pour = {
@@ -15,10 +16,8 @@ export type Pour = {
 
 /** 溶け方のうち、盤面のセルだけで決まる部分の元 */
 export type Plan = { gone: readonly { cells: readonly V3[]; color: number }[]; left: readonly { cells: readonly V3[] }[] }
-export type Few = { strings: number; drips: number; loose: number; beads: number }
-
-const ease = (a: number, b: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
-const mix = (a: number, b: number, t: number): number => a + (b - a) * t
+/** 上限の数と、液の地図の細かさ */
+export type Few = { strings: number; drips: number; loose: number; grains: number; pool: number }
 
 /** 折れ点を通り、行き過ぎも逆戻りもしない滑らかな曲線 */
 export function curve(keys: readonly (readonly [number, number])[]): (x: number) => number {
@@ -33,12 +32,16 @@ export function curve(keys: readonly (readonly [number, number])[]): (x: number)
     return keys[i]![1] * (1 + 2 * t) * u * u + m[i]! * h * t * u * u + keys[i + 1]![1] * t * t * (3 - 2 * t) - m[i + 1]! * h * t * t * u
   }
 }
-const level = curve(MELT.level), neck = curve(MELT.neck), film = curve(MELT.film)
-/** 液膜がすっかり退く時刻 */
-export const FILM_END = MELT.film[MELT.film.length - 1]![0]
+const level = curve(MELT.level), neck = curve(MELT.neck)
+/** 液膜を残液へ渡す時刻。ここから先の液は residue が描く */
+export const FILM_END = MELT.swap
 
-/** 薄くなるほど色を濃く集める倍率 */
-export const density = (t: number): number => Math.min(MELT.dense, Math.pow(Math.max(0.02, level(t)), -0.62))
+/** 薄くなるほど色を濃く集める倍率。渡す時刻には残液と同じ濃さになる */
+export const density = (t: number): number => mix(Math.min(MELT.dense, Math.pow(Math.max(0.02, level(t)), -0.62)), MELT.dense, ease(FILM_END - 9, FILM_END, t))
+/** 液膜の形が残液の形へ寄る割合 */
+export const settling = (t: number): number => ease(MELT.gather[0], FILM_END, t)
+/** 溶けていく層の上に載っていた液が、上面と一緒に下がった分 */
+export const sunken = (t: number, tall: number): number => (level(t) - 1) * tall
 
 // 回転体の分割
 const RINGS = 20, SEGS = 14
@@ -46,31 +49,12 @@ const PART_VERTS = (RINGS + 1) * SEGS
 
 /** 液面が底の凹凸をならす割合 */
 const LEVEL = 0.6
-/** 面積が減り始める前に、ふちだけが薄くなる区間(面積の時刻表の割合)と、その始まりの水位 */
-const THIN = 0.03, FULL = -0.34
-/** しずくの中心を丸める幅(マス) */
-const ROUND = 0.07
-/** 退く面積から水位を引く表の細かさ */
-const TIDE = 256
-
-/** 丸めの段差の逆。支えの肩の高さを毎回探さず、表から引く */
-const shoulder = (() => {
-  const T = new Float64Array(513)
-  for (let i = 0; i <= 512; i++) {
-    let a = -LOOK.roundWidth, b = LOOK.roundWidth
-    for (let k = 0; k < 24; k++) { const m = (a + b) / 2; if (step5(m) < i / 512) a = m; else b = m }
-    T[i] = (a + b) / 2
-  }
-  return (v: number): number => { const x = Math.min(511.999, Math.max(0, v * 512)), i = Math.floor(x); return mix(T[i]!, T[i + 1]!, x - i) }
-})()
 
 type Foot = { ix: number; iz: number; x: number; z: number }
 /** 糸。上は残る塊の底、下は液膜につながる */
 type Strand = Foot & { ox: number; oz: number; snap: number; region: number; hang: Drip | null }
-/** 支持面に残るしずく。under は載っている塊の番号(床なら -1)、hold は大きさに応じて液膜を余分に引き留める幅 */
-type Bead = Foot & { y: number; r: number; from: number; gone: number; under: number; region: number; hold: number }
-/** 空いた所へ落ちる雫 */
-type Drip = Foot & { y: number; land: number; start: number; r: number; under: number; region: number }
+/** 空いた所へ落ちる雫。start で離れ、land で最初の支持面に着く見込み */
+export type Drip = Foot & { y: number; land: number; start: number; r: number; under: number; region: number }
 
 /** 上下に続く消える層のひとまとまり。同じ高さの盤面全体を一枚の液膜として扱い、色の違う断片を同じ流れに載せる */
 class Sheet {
@@ -80,40 +64,46 @@ class Sheet {
   private near: Uint8Array
   /** 支えに沿って垂れきったときの、底の高さ(負) */
   readonly sag: Float64Array
-  /** 溶け始めの遅れ、壁への近さ、しずくへの近さ、糸に引かれる強さ、流れの向き */
-  private lag: Float64Array; private wall: Float64Array; private keep: Float64Array; private pull: Float64Array
-  private fx: Float64Array; private fz: Float64Array
+  /** 溶け始めの遅れ、壁への近さ、糸に引かれる強さ */
+  private lag: Float64Array; private wall: Float64Array; private pull: Float64Array
+  /** 渦に沿った移動。d = u·τ + w·τ² */
+  private ux: Float32Array; private uz: Float32Array; private wx: Float32Array; private wz: Float32Array
   /** 色の境目と壁ぎわの、浅いくぼみ。色ごとに丸く盛り上がって見える */
   private vale: Float64Array
-  /** 下が空いている度合い。溶けるのが少し早い */
-  private open: Float64Array
-  // 毎フレーム作り直す面
-  readonly bot: Float64Array; readonly thick: Float64Array; readonly wet: Float64Array
+  /** 下が空いている度合いと、上に塊が載っている度合い。どちらも溶けるのが少し早い */
+  private open: Float64Array; private load: Float64Array
+  // 毎フレーム作り直す面。bot と top は y0 からの高さ、crest は縁の丸みと厚みの起伏を除いた上面
+  readonly bot: Float64Array; readonly top: Float64Array; private crest: Float64Array
+  /** 厚みと、濃さの余り。余りが負の所は、もう乾いている */
+  readonly thick: Float64Array; readonly wet: Float64Array
   readonly dx: Float64Array; readonly dz: Float64Array
-  /** 底と厚みの、横方向の傾き。法線はこれから直接求め、三角形の粗さを反射に出さない */
+  /** 底と上面の、横方向の傾き。法線はこれから直接求め、三角形の粗さを反射に出さない */
   readonly bx: Float64Array; readonly bz: Float64Array; readonly tx: Float64Array; readonly tz: Float64Array
   readonly strands: Strand[] = []
-  readonly beads: Bead[] = []
   readonly drips: Drip[] = []
   /** そのうち、糸と別に落ちる数 */
   loose = 0
+  /** 残液が載る面と、そこを塞ぐもの */
+  get bed(): Bed { return (this.laid ??= this.lay()) }
+  private laid: Bed | null = null
+  private readonly lay: () => Bed
+  /** 残液と共通の、液の濃さの地図 */
+  readonly field: Field
+  private readonly swirl: Swirl
+  private pooled: Gather | null = null
+  private readonly start: Omit<Start, 'swirl' | 'strands' | 'drips'>
   readonly tall: number
-  /** 液膜が退き始めるとき、しずくの中心から最も遠いふちまでの距離 */
-  reach = 0
-  /** 退く面積の割合から水位への表。盤面ごとに形が違っても、同じ時刻表で退かせる */
-  private tide = new Float64Array(TIDE + 1)
-  /** いまの水位。1でしずくの中心まで寄りきる */
-  ebb = FULL
 
   constructor(readonly y0: number, readonly y1: number, readonly params: readonly number[], plan: Plan, first: number, eye: readonly [number, number], few: Few) {
     const N = params.length - 1, n = (this.n = N * 4 + 1), all = n * n
     this.tall = y1 - y0
     this.X = Float64Array.from({ length: n }, (_, i) => (i === n - 1 ? 4 : Math.floor(i / N) + params[i % N]!))
     this.near = Uint8Array.from({ length: 513 }, (_, q) => { let b = 0; for (let i = 1; i <= N; i++) if (Math.abs(params[i]! - q / 512) < Math.abs(params[b]! - q / 512)) b = i; return b })
-    const make = () => new Float64Array(all)
-    this.sag = make(); this.lag = make(); this.wall = make(); this.keep = make(); this.pull = make(); this.fx = make(); this.fz = make()
-    this.bot = make(); this.thick = make(); this.wet = make(); this.dx = make(); this.dz = make(); this.vale = make(); this.open = make()
+    const make = () => new Float64Array(all), slim = () => new Float32Array(all)
+    this.sag = make(); this.lag = make(); this.wall = make(); this.pull = make(); this.vale = make(); this.open = make(); this.load = make()
+    this.bot = make(); this.top = make(); this.crest = make(); this.thick = make(); this.wet = make(); this.dx = make(); this.dz = make()
     this.bx = make(); this.bz = make(); this.tx = make(); this.tz = make()
+    this.ux = slim(); this.uz = slim(); this.wx = slim(); this.wz = slim()
 
     // 真下と真上にいる、残る塊
     const under = new Map<number, number>(), over = new Map<number, number>()
@@ -126,9 +116,27 @@ class Sheet {
     }
     const firm = (x: number, z: number) => y0 === 0 || under.has(z * 4 + x)
     this.drape(beds, firm, first)
-    this.pick(plan, firm, under, over, first, eye, few)
-    this.grain(first)
+    this.pick(plan, firm, over, first, eye, few)
+    this.swirl = new Swirl(first)
+    this.grain(first, over)
     this.mound(plan)
+
+    // 残液が載る面。液膜は、溶けきるまでにこの形へ寄る
+    const free = Uint8Array.from({ length: 16 }, (_, c) => (firm(c & 3, c >> 2) ? 1 : 0))
+    this.lay = () => new Bed(few.pool, y0 ? beds : null)
+    this.field = new Field(few.pool)
+    this.field.bound(free)
+    const who = new Int8Array(16 * (y1 - y0)).fill(-1)
+    plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] >= y0 && c[1] < y1) who[(c[1] - y0) * 16 + c[2] * 4 + c[0]] = i })
+    this.start = { who, color: plan.gone.map(g => g.color), free, seed: first, grains: few.grains }
+  }
+  /** 液の粒の動き。解放までは外から何も受けないので、先に全部計算しておける */
+  get gather(): Gather { return this.brew(1) }
+  /** 計算を割合 k まで進める。溶ける前の空いた時間に、小分けにして済ませるため */
+  brew(k: number): Gather {
+    this.pooled ??= new Gather({ ...this.start, swirl: this.swirl, strands: this.strands, drips: this.drips })
+    this.pooled.run(k)
+    return this.pooled
   }
 
   at(ix: number, iz: number): number { return iz * this.n + ix }
@@ -195,7 +203,7 @@ class Sheet {
   }
 
   /** 糸の起点、しずくの残る所、雫の落ちる所を選ぶ。乱数は使わず、よく見える側から決める */
-  private pick(plan: Plan, firm: (x: number, z: number) => boolean, under: Map<number, number>, over: Map<number, number>, seed: number, eye: readonly [number, number], few: Few): void {
+  private pick(plan: Plan, firm: (x: number, z: number) => boolean, over: Map<number, number>, seed: number, eye: readonly [number, number], few: Few): void {
     const region = new Map<string, number>()
     plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] >= this.y0 && c[1] < this.y1) region.set(c.join(), i) })
     const foot = (x: number, z: number): Foot => ({ x, z, ix: this.index(x), iz: this.index(z) })
@@ -228,21 +236,6 @@ class Sheet {
       this.strands.push({ ...f, ox: s.ox, oz: s.oz, snap: mix(MELT.snap[0], MELT.snap[1], taken.length > 1 ? i / (taken.length - 1) : 0.4), region: region.get([cx, this.y1 - 1, cz].join())!, hang: null })
     })
 
-    const rest = (cx: number, cz: number) => under.get(cz * 4 + cx) ?? -1
-    const lay = (x: number, z: number, r: number, id: number, late: number): void => {
-      const cx = Math.min(3, Math.floor(x)), cz = Math.min(3, Math.floor(z))
-      if (this.beads.length >= few.beads || !firm(cx, cz) || this.beads.some(b => Math.hypot(b.x - x, b.z - z) < (b.r + r) * 0.9)) return
-      this.beads.push({ ...foot(x, z), y: this.y0, r, hold: (r - MELT.bead * 0.85) * 1.6, from: 23.4 + late * 0.3, gone: MELT.end - 2.4 + late * 0.6, under: rest(cx, cz), region: id })
-    }
-    this.strands.forEach((s, i) => lay(mix(Math.floor(s.x) + 0.5, s.x, 0.55), mix(Math.floor(s.z) + 0.5, s.z, 0.55), MELT.bead * 1.12, region.get([Math.floor(s.x), this.y0, Math.floor(s.z)].join()) ?? s.region, 2.4 - i * 0.2))
-    // 色ごとに一つずつ。大きさと位置をばらつかせ、粒が等間隔に並んで見えないようにする
-    const list = plan.gone.map((g, i) => ({ i, c: g.cells.filter(c => c[1] === this.y0 && firm(c[0], c[2])) })).filter(g => g.c.length)
-    list.sort((a, b) => Math.max(...b.c.map(c => facing(c[0], c[2]))) - Math.max(...a.c.map(c => facing(c[0], c[2]))))
-    for (const pass of [0, 1]) for (const { i, c } of list) {
-      const s = [...c].sort((p, q) => facing(q[0], q[2]) - facing(p[0], p[2]))[pass]
-      if (s) lay(s[0] + 0.5 + wobble(i * 3 + pass) * 0.4, s[2] + 0.5 + wobble(i * 5 + pass + 1) * 0.4, MELT.bead * (0.6 + Math.abs(wobble(i + pass * 9 + 2))), i, 1 + wobble(i + 4) * 2)
-    }
-
     // 下の空いたマスへ落ちる雫。最初の支持面までの高さを先に調べる
     const cells = new Map<string, number>()
     for (const [body, { cells: cs }] of plan.left.entries()) for (const c of cs) cells.set(c.join(), body)
@@ -255,7 +248,7 @@ class Sheet {
     }
     const fall = (h: (typeof holes)[number], x: number, z: number, start: number): Drip => ({
       ...foot(x, z), y: h.y, start, land: start + Math.sqrt((2 * Math.max(0, this.y0 - MELT.droop - h.y)) / RULES.gravity) * RULES.tickHz,
-      r: 0.1, under: h.body, region: region.get([h.x, this.y0, h.z].join())!,
+      r: MELT.drip, under: h.body, region: region.get([h.x, this.y0, h.z].join())!,
     })
     // 糸の足元が空いていれば、先に雫がぶら下がる。糸が切れたら一緒に落ちる
     for (const s of this.strands) {
@@ -273,56 +266,30 @@ class Sheet {
   }
 
   /** 場所ごとに決まっていて動かないむら */
-  private grain(seed: number): void {
-    const { n, X } = this
-    const p = (k: number) => (seed * 2.399 + k * 1.71) % 6.283, [p0, p1, p2, p3] = [p(0), p(1), p(2), p(3)]
-    // 壁を通り抜けない流れ。流れ関数の回転なので、寄り集まりも湧き出しもしない
-    const waves = ([[3, 2, 0.6, 4], [4, 5, 0.4, 5], [5, 3, 0.35, 6]] as const).map(([i, j, a, f]) => {
-      const kx = (i * Math.PI) / 4, kz = (j * Math.PI) / 4, k = (a * Math.cos(p(f)) >= 0 ? a : -a) / Math.max(kx, kz)
-      return { a: k * kz, b: k * kx, sx: X.map(x => Math.sin(kx * x)), cx: X.map(x => Math.cos(kx * x)), sz: X.map(z => Math.sin(kz * z)), cz: X.map(z => Math.cos(kz * z)) }
-    })
+  private grain(seed: number, over: Map<number, number>): void {
+    const { n, X, swirl } = this
+    const p = (k: number) => (seed * 2.399 + k * 1.71) % 6.283, [p0, p1] = [p(0), p(1)]
+    // 渦に沿った移動は粗い格子で追い、間を補う
+    const m = 25, D = [0, 1, 2, 3].map(() => new Float32Array(m * m)), o4 = [0, 0, 0, 0]
+    for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) { swirl.path((i * 4) / (m - 1), (j * 4) / (m - 1), o4); for (let k = 0; k < 4; k++) D[k]![j * m + i] = o4[k]! }
+    const read = (a: Float32Array, x: number, z: number): number => {
+      const u = Math.min(m - 1.001, (x * (m - 1)) / 4), v = Math.min(m - 1.001, (z * (m - 1)) / 4), i = Math.floor(u), j = Math.floor(v), o = j * m + i
+      return mix(mix(a[o]!, a[o + 1]!, u - i), mix(a[o + m]!, a[o + m + 1]!, u - i), v - j)
+    }
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       const o = this.at(ix, iz), x = X[ix]!, z = X[iz]!
+      this.ux[o] = read(D[0]!, x, z); this.uz[o] = read(D[1]!, x, z); this.wx[o] = read(D[2]!, x, z); this.wz[o] = read(D[3]!, x, z)
       this.wall[o] = 1 - ease(0.05, 0.5, Math.min(x, z, 4 - x, 4 - z))
+      let d = 9
+      for (const c of over.keys()) d = Math.min(d, Math.hypot(Math.max((c & 3) - x, x - (c & 3) - 1, 0), Math.max((c >> 2) - z, z - (c >> 2) - 1, 0)))
+      this.load[o] = 1 - ease(0, 0.7, d)
+      // 荷重のかかった肩と、空いた側の縁から先に崩れる
       const v = 0.5 + 0.25 * (Math.sin(1.9 * x + 1.1 * z + p0) + Math.sin(-1.2 * x + 2.3 * z + p1))
-      this.lag[o] = MELT.lag * v * (1 - 0.8 * this.open[o]!)
-      // しずくから遠い所ほど先に乾く。距離に比例させ、ふちが一定の速さで寄っていくようにする
-      // しずく同士の中間を尖らせず、膜の穴を丸く開かせる
-      let sum = 0, pull = 0
-      for (const b of this.beads) sum += Math.exp(-4.5 * (Math.sqrt((x - b.x) ** 2 + (z - b.z) ** 2) - b.hold))
-      for (const s of this.strands) {
-        const d2 = (x - s.x) ** 2 + (z - s.z) ** 2
-        pull = Math.max(pull, Math.exp(-d2 / 0.24 ** 2))
-        // 糸が引いている根元は遅くまで残る。下が空いていれば、雫が離れる前に膜のほうが先に引く
-        sum += Math.exp(-4.5 * (Math.sqrt(d2) + (s.hang ? 0.34 : 0)))
-      }
-      // 壁に触れているふちは、先に壁から離れる
-      const side = Math.min(x, z, 4 - x, 4 - z), near = sum > 0 ? -Math.log(sum) / 4.5 : 1
-      // 中心で折り返す所も丸める。折れたままだと、液面に輪が映る
-      const far = ROUND * Math.log(1 + Math.exp(near / ROUND))
-      this.keep[o] = far + 0.4 * Math.exp(-((side / 0.3) ** 2)) + 0.06 * (1 + Math.sin(3.7 * x + p2) * Math.sin(3.1 * z + p3)) * Math.min(1, far * 2)
-      this.reach = Math.max(this.reach, this.keep[o]!)
+      this.lag[o] = MELT.lag * v * (1 - 0.8 * this.open[o]!) * (1 - 0.6 * this.load[o]!)
+      let pull = 0
+      for (const s of this.strands) pull = Math.max(pull, Math.exp(-((x - s.x) ** 2 + (z - s.z) ** 2) / 0.24 ** 2))
       this.pull[o] = pull
-      let fx = 0, fz = 0
-      for (const q of waves) { fx += q.a * q.sx[ix]! * q.cz[iz]!; fz -= q.b * q.cx[ix]! * q.sz[iz]! }
-      const l = Math.sqrt(fx * fx + fz * fz), c = l > 1 ? 1 / l : 1
-      this.fx[o] = fx * c; this.fz[o] = fz * c
     }
-    for (let o = 0; o < this.keep.length; o++) this.keep[o] = 1 - this.keep[o]! / this.reach
-    // 水位ごとに、そこまでに退く面積を数え、逆に引けるようにする
-    const sum = new Float64Array(TIDE), wide = X.map((_, i) => ((X[Math.min(n - 1, i + 1)]! - X[Math.max(0, i - 1)]!) / 8))
-    for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) sum[Math.min(TIDE - 1, Math.floor(this.keep[iz * n + ix]! * TIDE))]! += wide[ix]! * wide[iz]!
-    let acc = 0, k = 0
-    for (let i = 0; i <= TIDE; i++) {
-      while (k < TIDE && acc + sum[k]! < i / TIDE - 1e-9) acc += sum[k++]!
-      this.tide[i] = Math.min(1, (k + (sum[k] ? (i / TIDE - acc) / sum[k]! : 0)) / TIDE)
-    }
-    this.tide[TIDE] = 1
-  }
-  /** この時刻の水位 */
-  private level(t: number): number {
-    const gone = 1 - film(t), at = (v: number): number => { const i = Math.min(TIDE - 1, Math.floor(v * TIDE)); return mix(this.tide[i]!, this.tide[i + 1]!, v * TIDE - i) }
-    return gone < THIN ? mix(FULL, at(THIN), gone / THIN) : at(gone)
   }
 
   private mound(plan: Plan): void {
@@ -344,47 +311,194 @@ class Sheet {
     }
   }
 
-  /** t は消去からの tick。液膜の底、厚み、流れ、ぬれている範囲を求める */
+  /** t は消去からの tick。液膜の底、上面、流れ、ぬれている範囲を求める */
   flow(t: number): void {
-    const { n, X, sag, lag, wall, keep, pull, fx, fz, vale, bot, thick, wet, dx, dz, bx, bz, tx, tz, tall } = this
-    const sink = ease(MELT.sag[0], MELT.sag[1], t), run = MELT.bulge * ease(3, 22, t)
+    const { n, X, sag, lag, wall, pull, vale, bot, top, crest, thick, wet, dx, dz, bx, bz, tx, tz, tall, field, bed } = this
+    const sink = ease(MELT.sag[0], MELT.sag[1], t), run = MELT.bulge * churn(t)
     const wave = MELT.wave * ease(3, 11, t) * (1 - 0.75 * ease(15, 25, t))
     const dip = MELT.mound * ease(3, 13, t)
-    const lift = MELT.meniscus * ease(5, 14, t) * (1 - ease(21, 27, t)), dry = (this.ebb = this.level(t))
+    const lift = MELT.meniscus * ease(5, 14, t) * (1 - ease(20, FILM_END, t))
+    // 粒の寄り合いが、しだいに形を決める。初めは一面が液で、濃さの足りない所から乾いていく
+    const w = settling(t), near = ease(MELT.gather[1], FILM_END - 1, t), dry = drying(t)
+    if (w > 0) { field.clear(); this.gather.each(t, (x, z, r, a) => field.splat(x, z, r, a)); field.settle(near) }
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       const o = iz * n + ix, x = X[ix]!, z = X[iz]!
       const h = level(t - lag[o]! * (1 - t / 34))
       const ripple = wave * (Math.sin(2.3 * x + 1.2 * z - 0.16 * t) + 0.7 * Math.sin(-1.5 * x + 2.7 * z + 0.13 * t + 1.3) + 0.4 * Math.sin(3.2 * x - 2.1 * z - 0.18 * t))
-      const w = (wet[o] = Math.min(1, (keep[o]! - dry) * 3.2))
-      // 退いていく液膜は、ふちに厚く集まる
-      const rim = w < 1 ? Math.max(0, w) ** 0.5 * (1 + 0.55 * Math.max(0, w) * (1 - Math.max(0, w)) * 4) : 1
-      const top = (tall * h - dip * vale[o]! * Math.sqrt(h)) * rim + (ripple * Math.min(1, h * 1.4) + lift * pull[o]!) * Math.min(1, Math.max(0, w)) * (1 - 0.5 * wall[o]!)
-      thick[o] = Math.min(tall, Math.max(0.0015, top))
-      // 退くふちは、垂れた分も一緒に引き上げる
-      bot[o] = sag[o]! * sink * (0.3 + 0.7 * Math.max(0, w))
-      dx[o] = fx[o]! * run; dz[o] = fz[o]! * run
+      let T = tall * h - dip * vale[o]! * Math.sqrt(h) + (ripple * Math.min(1, h * 1.4) + lift * pull[o]!) * (1 - 0.5 * wall[o]!), e = 2
+      let b = sag[o]! * sink, low = b * (1 - LEVEL), skin = 0
+      dx[o] = (this.ux[o]! + this.wx[o]! * run) * run; dz[o] = (this.uz[o]! + this.wz[o]! * run) * run
+      if (w > 0) {
+        // 流れた先の場所で、残液と同じ地図を読む
+        const u = x + dx[o]!, v = z + dz[o]!, f = field.read(field.phi, u, v), base = field.read(bed.base, u, v) + FLOAT
+        e = f - SHORE + dry
+        skin = depthOf(f) * w
+        T = Math.max(0.0015, mix(T, depthOf(f) + field.read(bed.fill, u, v), w))
+        b = mix(b, base, w); low = mix(low, base, w)
+      }
+      T = Math.min(tall, Math.max(0.0015, T))
+      thick[o] = T; wet[o] = e; bot[o] = b; crest[o] = low + T - skin
+      top[o] = Math.max(b + 0.0015, low + T)
     }
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       const a = Math.max(0, ix - 1), b = Math.min(n - 1, ix + 1), c = Math.max(0, iz - 1), d = Math.min(n - 1, iz + 1)
       const o = iz * n + ix, l = iz * n + a, m = iz * n + b, u = c * n + ix, v = d * n + ix, kx = 1 / (X[b]! - X[a]!), kz = 1 / (X[d]! - X[c]!)
-      bx[o] = (bot[m]! - bot[l]!) * kx; tx[o] = (thick[m]! - thick[l]!) * kx
-      bz[o] = (bot[v]! - bot[u]!) * kz; tz[o] = (thick[v]! - thick[u]!) * kz
+      bx[o] = (bot[m]! - bot[l]!) * kx; tx[o] = (crest[m]! - crest[l]!) * kx
+      bz[o] = (bot[v]! - bot[u]!) * kz; tz[o] = (crest[v]! - crest[u]!) * kz
     }
   }
 
   /** 溶ける前の点を、いまの液膜の中へ移す。光の計算の粒と気泡に使う */
   carry(x: number, y: number, z: number, out: number[]): void {
-    const o = this.at(this.index(Math.min(4, Math.max(0, x))), this.index(Math.min(4, Math.max(0, z)))), v = Math.min(1, Math.max(0, (y - this.y0) / this.tall))
-    out[0] = x + this.dx[o]! * v; out[1] = this.y0 + this.bot[o]! * (1 - LEVEL * v) + v * this.thick[o]!; out[2] = z + this.dz[o]! * v
-    out[3] = this.wet[o]! > 0 ? this.thick[o]! / this.tall : 0
+    const o = this.at(this.index(Math.min(4, Math.max(0, x))), this.index(Math.min(4, Math.max(0, z)))), v = Math.min(1, Math.max(0, (y - this.y0) / this.tall)), h = this.top[o]! - this.bot[o]!
+    out[0] = x + this.dx[o]! * v; out[1] = this.y0 + this.bot[o]! + v * h; out[2] = z + this.dz[o]! * v
+    out[3] = this.wet[o]! > 0 ? h / this.tall : 0
+  }
+}
+/** 液膜が渦に沿って動く道のりの割合 */
+const churn = (t: number): number => ease(3, FILM_END + 4, t)
+/** 乾き始めを遅らせる濃さの下駄。渡す時刻に0になる */
+export const drying = (t: number): number => 0.75 * (1 - ease(MELT.gather[0], FILM_END - 0.5, t))
+/** 色を、断片ごとの色から粒の作る地図へ移す割合。形より先に境目を溶かす */
+export const staining = (t: number): number => ease(MELT.gather[0] - 2, MELT.gather[1] + 3, t)
+/** 縁の丸みを効かせる割合。膜が面いっぱいにある間は効かせない */
+export const softness = (t: number): number => Math.max(0.02, ease(MELT.gather[0] - 2, MELT.gather[0] + 5, t))
+
+/** 壁を通り抜けない流れ。流れ関数の回転なので、寄り集まりも湧き出しもせず、色の境目を裂かずに曲げる */
+class Swirl {
+  private waves: { kx: number; kz: number; a: number }[]
+  constructor(seed: number) {
+    this.waves = ([[2, 2, 0.75, 4], [3, 2, 0.5, 5], [2, 4, 0.4, 6], [5, 3, 0.25, 7]] as const).map(([i, j, a, f]) => {
+      const kx = (i * Math.PI) / 4, kz = (j * Math.PI) / 4
+      return { kx, kz, a: (Math.cos(seed * 2.399 + f * 1.71) >= 0 ? a : -a) / Math.max(kx, kz) }
+    })
+  }
+  at(x: number, z: number, out: number[]): void {
+    let u = 0, w = 0
+    for (const { kx, kz, a } of this.waves) { u += a * kz * Math.sin(kx * x) * Math.cos(kz * z); w -= a * kx * Math.cos(kx * x) * Math.sin(kz * z) }
+    out[0] = u; out[1] = w
+  }
+  /** 道のり 0..MELT.bulge の間の移動を、2次式の係数で返す */
+  path(x: number, z: number, out: number[]): void {
+    const v = [0, 0], N = 8, h = MELT.bulge / N
+    let p = x, q = z, p1 = 0, q1 = 0
+    for (let i = 0; i < N; i++) {
+      this.at(p, q, v); this.at(p + v[0]! * h * 0.5, q + v[1]! * h * 0.5, v)
+      p += v[0]! * h; q += v[1]! * h
+      if (i === N / 2 - 1) { p1 = p - x; q1 = q - z }
+    }
+    const T = MELT.bulge, a = p - x, b = q - z
+    out[2] = (2 * (a - 2 * p1)) / (T * T); out[3] = (2 * (b - 2 * q1)) / (T * T)
+    out[0] = a / T - out[2] * T; out[1] = b / T - out[3] * T
+  }
+}
+
+type Start = {
+  /** 高さごと・マスごとの断片の番号と、その色 */
+  who: Int8Array; color: readonly number[]
+  free: Uint8Array; seed: number; grains: number
+  swirl: Swirl; strands: readonly Strand[]; drips: readonly Drip[]
+}
+/** 溶けている間の液の粒。渡すまでは盤面だけで決まるので、刻みごとの位置を先に並べておく */
+export class Gather {
+  readonly n: number
+  readonly col: Uint8Array; readonly size: Float32Array
+  /** 一緒に落ちる雫の番号。なければ -1 */
+  readonly cargo: Int8Array
+  /** [刻み × 粒] の位置と濃さ */
+  readonly x: Float32Array; readonly z: Float32Array; readonly a: Float32Array
+  readonly last = FILM_END + 8
+  private done = 0
+  private readonly walk: (t: number) => void
+
+  constructor({ who, color, free, seed, grains, swirl, strands, drips }: Start) {
+    const s = new Swarm(), side = grains > 9 ? 4 : 3, rows = Math.max(1, Math.round(grains / side)), floors = who.length / 16
+    const ox: number[] = [], oz: number[] = [], D: number[][] = [], cargo: number[] = [], taken = drips.map(() => 0)
+    for (let c = 0; c < 16; c++) for (let i = 0; i < side * rows; i++) {
+      const k = c * 31 + i, u = (i % side + 0.5 + (jitter(k, seed) - 0.5) * 0.8) / side, v = ((i / side | 0) + 0.5 + (jitter(k + 500, seed) - 0.5) * 0.8) / rows
+      const x = (c & 3) + u, z = (c >> 2) + v
+      // 二層が重なる所では、上の色をいくらか多く残す
+      let y = floors - 1
+      while (y > 0 && jitter(k + 900, seed + y) < 0.42) y--
+      const id = who[y * 16 + c]!, j = s.add(x, z, 0, color[id < 0 ? 0 : id]!, mix(RESIDUE.grain[0], RESIDUE.grain[1], jitter(k + 1300, seed)), 1, 0)
+      if (j < 0) break
+      ox.push(x); oz.push(z)
+      const d = [0, 0, 0, 0]; swirl.path(x, z, d); D.push(d)
+      let best = -1, near = 0.62
+      if (!free[c]) drips.forEach((p, q) => { const l = Math.hypot(p.x - x, p.z - z); if (l < near && taken[q]! < 7) { near = l; best = q } })
+      if (best >= 0) taken[best]!++
+      cargo.push(best)
+    }
+    const n = (this.n = s.n), T = this.last + 1
+    this.col = s.col.slice(0, n); this.size = s.size.slice(0, n); this.cargo = Int8Array.from(cargo)
+    this.x = new Float32Array(T * n); this.z = new Float32Array(T * n); this.a = new Float32Array(T * n)
+
+    // 寄り集まる先。糸が戻る所には必ず置き、残りは間隔も大きさもばらつかせる
+    const wells: { x: number; z: number; r: number }[] = strands.filter(q => free[cellOf(q.x, q.z)]).map(q => ({ x: q.x, z: q.z, r: 0.95 }))
+    for (let k = 0; k < 60 && wells.length < 7; k++) {
+      const x = 0.45 + 3.1 * jitter(k, seed + 3), z = 0.45 + 3.1 * jitter(k + 70, seed + 5), r = 0.55 + 0.6 * jitter(k + 140, seed)
+      if (free[cellOf(x, z)] && wells.every(q => Math.hypot(q.x - x, q.z - z) > (q.r + r) * 0.62)) wells.push({ x, z, r })
+    }
+    const solid = [...free.keys()].filter(c => free[c])
+    const g: Ground = { firm: free, solid: new Float32Array(16), exit: new Int8Array(16).fill(-1), link: new Float32Array(256).fill(1) }
+    const mood = { ...RESIDUE.mood }
+    this.walk = t => {
+      this.x.set(s.x.subarray(0, n), t * n); this.z.set(s.z.subarray(0, n), t * n); this.a.set(s.amp.subarray(0, n), t * n)
+      const on = ease(MELT.gather[0] - 6, MELT.gather[0] + 2, t), pull = MELT.draw * on * (1 - ease(FILM_END - 5, FILM_END + 4, t)), r0 = MELT.bulge * churn(t), r1 = MELT.bulge * churn(t + 1)
+      const quick = mix(1, MELT.hurry, on * (1 - ease(FILM_END - 4, FILM_END + 6, t)))
+      mood.pull = RESIDUE.mood.pull * quick * on; mood.push = RESIDUE.mood.push * quick * on; mood.near = RESIDUE.mood.near * quick * on
+      for (let i = 0; i < n; i++) {
+        const d = D[i]!
+        s.x[i]! += (d[0]! + d[2]! * r1) * r1 - (d[0]! + d[2]! * r0) * r0; s.z[i]! += (d[1]! + d[3]! * r1) * r1 - (d[1]! + d[3]! * r0) * r0
+        const q = cargo[i]!, x = s.x[i]!, z = s.z[i]!
+        if (q >= 0) {
+          // 雫になる分は、垂れの先へ吸い込まれる
+          const p = drips[q]!, k = ease(p.start - 9, p.start, t)
+          s.x[i] = mix(x, p.x, k * 0.2); s.z[i] = mix(z, p.z, k * 0.2); s.amp[i] = 1 - ease(p.start - 6, p.start + 1, t)
+          s.vx[i] = s.vz[i] = 0
+          continue
+        }
+        let fx = 0, fz = 0
+        if (!free[cellOf(x, z)]) {
+          // 支えのない所の液は、いちばん近い縁へ引き戻される
+          let far = 9, hx = 0, hz = 0
+          for (const c of solid) {
+            const px = Math.min((c & 3) + 0.88, Math.max((c & 3) + 0.12, x)), pz = Math.min((c >> 2) + 0.88, Math.max((c >> 2) + 0.12, z)), l = Math.hypot(px - x, pz - z)
+            if (l < far) { far = l; hx = px - x; hz = pz - z }
+          }
+          const k = far < 9 ? 26 * on : 0; fx += hx * k; fz += hz * k
+          s.aim[i] = far < 0.55 || t < MELT.gather[0] ? 1 : 0
+        } else s.aim[i] = 1
+        let near = 9, hx = 0, hz = 0
+        for (const w of wells) { const l = Math.hypot(w.x - x, w.z - z) / w.r; if (l < near) { near = l; hx = w.x - x; hz = w.z - z } }
+        const k = near < 9 ? (pull * ease(0.25, 0.9, near)) / Math.max(0.3, Math.hypot(hx, hz)) : 0
+        s.vx[i]! += (fx + hx * k) / RULES.tickHz; s.vz[i]! += (fz + hz * k) / RULES.tickHz
+        s.amp[i]! += (s.aim[i]! - s.amp[i]!) * 0.18
+      }
+      s.step(1 / RULES.tickHz, () => g, mood)
+    }
+  }
+  /** はじめから割合 k までの刻みを埋める */
+  run(k: number): void { for (const to = Math.ceil((this.last + 1) * k); this.done < to; this.done++) this.walk(this.done) }
+  /** t の粒を、一つずつ渡す */
+  each(t: number, f: (x: number, z: number, r: number, a: number, i: number) => void): void {
+    const { n, x, z, a, size } = this, v = Math.min(this.last - 0.001, Math.max(0, t)), k = Math.floor(v), u = v - k, p = k * n
+    for (let i = 0; i < n; i++) {
+      const q = mix(a[p + i]!, a[p + n + i]!, u)
+      if (q > 0.01) f(mix(x[p + i]!, x[p + n + i]!, u), mix(z[p + i]!, z[p + n + i]!, u), size[i]!, q, i)
+    }
   }
 }
 
 /** 一つの色の、閉じた液膜の面と、そこから出る糸としずく */
 export type MeltMesh = {
   body: SoftBody
-  pos: Float32Array; nor: Float32Array; wet: Float32Array; rest: Float32Array; index: Uint32Array
-  /** 液膜が退いたら描かない */
+  pos: Float32Array; nor: Float32Array; rest: Float32Array; index: Uint32Array
+  /** 液の縁を画素ごとに切るための [厚み。底だけが負, 高さ, 位置xz]。回転体にはない */
+  lay?: Float32Array
+  /** 三角形のうち、隣の断片との間の壁を除いた数。溶け合ったあとはここまでを描く */
+  outer: number
+  /** 液膜を残液へ渡したら描かない */
   shown: boolean
 }
 /** 面の三角形を4つに割ったもの。元の頂点のあとに、辺の中点が続く */
@@ -422,16 +536,16 @@ const halves = (p: readonly number[]): number[] => p.flatMap((v, i) => (i ? [(p[
 
 type Film = {
   sheet: Sheet; mesh: MeltMesh; verts: number
-  /** 糸としずく。液膜とは別の塊として描き、細くても色が残る濃さにする */
+  /** 糸。液膜とは別の塊として描き、細くても色が残る濃さにする */
   drops: MeltMesh | null
   /** 接触時の位置、丸い静止形状への差、マスの境目への差、動きの勢い */
-  P: Float32Array; N: Float32Array; relax: Float32Array; fill: Float32Array; drift: Float32Array
+  P: Float32Array; N: Float32Array; relax: Float32Array; fill: Float32Array; snug: Float32Array; drift: Float32Array
   node: Int32Array; top: Float32Array
-  strands: Strand[]; beads: Bead[]; drips: Drip[]
+  strands: Strand[]
 }
 
 /** 回転体 n 個ぶんの、静止形状と三角形 */
-function lathe(n: number): [Float32Array, Uint32Array] {
+export function lathe(n: number): [Float32Array, Uint32Array] {
   const rest = new Float32Array(n * PART_VERTS * 3), index = new Uint32Array(n * RINGS * SEGS * 6)
   let e = 0
   for (let p = 0; p < n; p++) for (let r = 0; r <= RINGS; r++) for (let s = 0; s < SEGS; s++) {
@@ -447,8 +561,8 @@ const draftKey = (p: Plan, params: readonly number[], fine: boolean): string =>
   [p.gone.map(g => `${g.color}:${g.cells.join(';')}`).join('|'), p.left.map(g => g.cells.join(';')).join('|'), params.length, fine].join('/')
 
 export type Pose = { R: ArrayLike<number>; pos: ArrayLike<number>; pivot: ArrayLike<number> }
-/** 一つの断片の、接触時の揺れによらない部分。still は揺れのない丸い形、fill はそこからマスの境目への差 */
-type Still = { sheet: Sheet; fine: Fine | null; node: Int32Array; top: Float32Array; still: Float32Array; fill: Float32Array; index: Uint32Array; rest: Float32Array; pose: number[] }
+/** 一つの断片の、接触時の揺れによらない部分。still は揺れのない丸い形、fill はそこからマスの境目への差、snug は早くから境目へ寄る割合 */
+type Still = { sheet: Sheet; fine: Fine | null; node: Int32Array; top: Float32Array; still: Float32Array; fill: Float32Array; snug: Float32Array; index: Uint32Array; outer: number; rest: Float32Array; pose: number[] }
 
 /** 盤面のセルだけで決まる下ごしらえ。着地してから消えるまでの間に、少しずつ済ませておける */
 export class Draft {
@@ -466,10 +580,10 @@ export class Draft {
     for (let i = ys.length - 1; i >= 0;) {
       let j = i
       while (j > 0 && ys[j - 1] === ys[j]! - 1) j--
-      const share = (n: number): number => Math.ceil(n / more), mine = { strings: share(rest.strings), drips: share(rest.drips), loose: share(rest.loose), beads: share(rest.beads) }
+      const share = (n: number): number => Math.ceil(n / more), mine = { strings: share(rest.strings), drips: share(rest.drips), loose: share(rest.loose), grains: rest.grains, pool: rest.pool }
       const s = new Sheet(ys[j]!, ys[i]! + 1, grid, plan, seed + ys[j]!, eye, mine)
       more--
-      rest.strings -= s.strands.length; rest.drips -= s.drips.length; rest.loose -= s.loose; rest.beads -= s.beads.length
+      rest.strings -= s.strands.length; rest.drips -= s.drips.length; rest.loose -= s.loose
       this.sheets.push(s)
       i = j - 1
     }
@@ -485,7 +599,7 @@ export class Draft {
     const fine = this.fine ? refine(surf) : null, len = fine ? fine.rest.length : surf.pos.length, verts = len / 3
     const wide = (a: Float32Array): Float32Array => (fine ? spread(a, fine, new Float32Array(len)) : a)
     const shape = wide(surf.startPos ?? surf.pos), raw = wide(surf.raw)
-    const still = new Float32Array(len), fill = new Float32Array(len), node = new Int32Array(verts), top = new Float32Array(verts), s = [0, 0, 0], q = [0, 0, 0]
+    const still = new Float32Array(len), fill = new Float32Array(len), node = new Int32Array(verts), top = new Float32Array(verts), snug = new Float32Array(verts), s = [0, 0, 0], q = [0, 0, 0]
     const [R0, R1, R2, R3, R4, R5, R6, R7, R8, ox, oy, oz] = pose as [number, number, number, number, number, number, number, number, number, number, number, number]
     const world = (src: Float32Array, k: number, out: number[]): void => {
       const a = src[k]!, c = src[k + 1]!, d = src[k + 2]!
@@ -497,16 +611,33 @@ export class Draft {
       node[v] = sheet.at(sheet.index(x), sheet.index(z))
       const up = (q[1]! - sheet.y0) / sheet.tall, side = Math.min(x, z, 4 - x, 4 - z)
       top[v] = up > 1 - 1e-4 ? 1 - ease(0.35, 0, side) : 0
-      // 色の境目は溝を埋めてつなぎ、壁ぎわの上の角には丸みを残す
-      const w = 1 - ease(0.34, 0.04, side) * mix(0.3, 0.72, ease(0.1, 0.7, up))
+      // 色の境目は先に溝を埋めてつなぎ、壁ぎわの上の角の丸みは液になってから壁に沿う
+      snug[v] = 1 - ease(0.34, 0.04, side) * mix(0.3, 0.72, ease(0.1, 0.7, up))
       if (x < 1e-4) q[0] = -0.008; else if (x > 4 - 1e-4) q[0] = 4.008
       if (z < 1e-4) q[2] = -0.008; else if (z > 4 - 1e-4) q[2] = 4.008
-      for (let a = 0; a < 3; a++) { still[k + a] = s[a]!; fill[k + a] = (q[a]! - s[a]!) * w }
+      for (let a = 0; a < 3; a++) { still[k + a] = s[a]!; fill[k + a] = q[a]! - s[a]! }
     }
-    const made: Still = { sheet, fine, node, top, still, fill, index: fine?.index ?? surf.index, rest: fine?.rest ?? surf.pos, pose }
+    const [index, outer] = split(fine?.index ?? surf.index, raw, world, sheet)
+    const made: Still = { sheet, fine, node, top, still, fill, snug, index, outer, rest: fine?.rest ?? surf.pos, pose }
     this.stills.set(i, made)
     return made
   }
+}
+
+/** 隣の断片との間の壁を、三角形の並びの後ろへ回す */
+function split(index: Uint32Array, raw: Float32Array, world: (src: Float32Array, k: number, out: number[]) => void, { y0, y1 }: Sheet): [Uint32Array, number] {
+  const out = new Uint32Array(index.length), P = [[0, 0, 0], [0, 0, 0], [0, 0, 0]] as [number[], number[], number[]]
+  let head = 0, tail = index.length
+  for (let i = 0; i < index.length; i += 3) {
+    for (let k = 0; k < 3; k++) world(raw, index[i + k]! * 3, P[k]!)
+    const [a, b, c] = P, inner = [0, 1, 2].some(e => {
+      const v = a[e]!, lo = e === 1 ? y0 : 0, hi = e === 1 ? y1 : 4
+      return Math.abs(b[e]! - v) < 1e-3 && Math.abs(c[e]! - v) < 1e-3 && v > lo + 0.01 && v < hi - 0.01
+    })
+    const at = inner ? (tail -= 3) : (head += 3) - 3
+    out[at] = index[i]!; out[at + 1] = index[i + 1]!; out[at + 2] = index[i + 2]!
+  }
+  return [out, head]
 }
 
 /** 1回の消去で溶けるもの全部。時刻だけから形が決まり、物理・ルール・音へは何も返さない */
@@ -524,10 +655,9 @@ export class Melt {
   get done(): boolean { return this.pour.steps >= (MELT.end / RULES.tickHz) * 120 }
 
   private film(draft: Draft, i: number, b: SoftBody, { surf, skin }: { surf: Surface; skin: Skin }): Film {
-    const { sheet, fine, node, top, still, fill, index, rest } = draft.still(i, surf, b)
+    const { sheet, fine, node, top, still, fill, snug, index, outer, rest } = draft.still(i, surf, b)
     const mine = <T extends { region: number }>(l: T[]) => l.filter(q => q.region === i)
-    const strands = mine(sheet.strands), beads = mine(sheet.beads), drips = mine(sheet.drips)
-    const parts = strands.length + beads.length + drips.length, len = still.length, verts = len / 3
+    const strands = mine(sheet.strands), parts = strands.length, len = still.length, verts = len / 3
     const wide = (a: Float32Array): Float32Array => (fine ? spread(a, fine, new Float32Array(len)) : a)
     const [p0, p1, n1] = [0, 1, 2].map(() => new Float32Array(surf.pos.length)) as [Float32Array, Float32Array, Float32Array]
     // 前の刻みとの差を勢いとして残し、溶け始めで動きが急に止まらないようにする
@@ -535,8 +665,8 @@ export class Melt {
     for (let k = 0; k < p0.length; k++) p0[k] = Math.max(-0.02, Math.min(0.02, p1[k]! - p0[k]!))
     const P = wide(p1), N = wide(n1), drift = wide(p0), relax = new Float32Array(len)
     for (let k = 0; k < len; k++) relax[k] = still[k]! - P[k]!
-    const blank = (n: number, rest: Float32Array, index: Uint32Array): MeltMesh => ({ body: b, pos: new Float32Array(n * 3), nor: new Float32Array(n * 3), wet: new Float32Array(n).fill(1), rest, index, shown: true })
-    return { sheet, mesh: blank(verts, rest, index), drops: parts ? blank(parts * PART_VERTS, ...lathe(parts)) : null, verts, P, N, relax, fill, drift, node, top, strands, beads, drips }
+    const blank = (n: number, rest: Float32Array, index: Uint32Array): MeltMesh => ({ body: b, pos: new Float32Array(n * 3), nor: new Float32Array(n * 3), rest, index, outer: index.length, shown: true })
+    return { sheet, mesh: { ...blank(verts, rest, index), lay: new Float32Array(verts * 4), outer }, drops: parts ? blank(parts * PART_VERTS, ...lathe(parts)) : null, verts, P, N, relax, fill, snug, drift, node, top, strands }
   }
 
   /** 描く時刻(tick)の形にする */
@@ -547,71 +677,51 @@ export class Melt {
       if ((f.mesh.shown = t < FILM_END)) this.pourFilm(f, t)
       let at = 0
       for (const s of f.strands) { this.strand(f, at, s, t); at += PART_VERTS }
-      for (const b of f.beads) { this.bead(f, at, b, t); at += PART_VERTS }
-      for (const d of f.drips) { this.drip(f, at, d, t); at += PART_VERTS }
     }
   }
 
   private pourFilm(f: Film, t: number): void {
-    const { sheet: s, P, N, relax, fill, drift, node, top, mesh, verts } = f, { pos, nor, wet } = mesh
-    const rel = ease(2, 12, t), full = ease(MELT.soften[0], MELT.soften[1], t), calm = ease(0, 9, t), go = 6 * (1 - Math.exp(-t / 3)) * (1 - rel)
+    const { sheet: s, P, N, relax, fill, snug, drift, node, top, mesh, verts } = f, { pos, nor } = mesh, lay = mesh.lay!
+    const rel = ease(2, 12, t), soon = ease(MELT.soften[0], MELT.soften[1], t), late = ease(MELT.soften[1] - 3, MELT.gather[1] + 3, t), calm = ease(0, 9, t), go = 6 * (1 - Math.exp(-t / 3)) * (1 - rel)
     const { bot, thick, dx, dz, bx, bz, tx, tz, y0, tall } = s
     for (let v = 0, k = 0; v < verts; v++, k += 3) {
-      const o = node[v]!
+      const o = node[v]!, full = mix(late, soon, snug[v]!)
       const x = P[k]! + drift[k]! * go + relax[k]! * rel + fill[k]! * full
       const y = P[k + 1]! + drift[k + 1]! * go + relax[k + 1]! * rel + fill[k + 1]! * full
       const z = P[k + 2]! + drift[k + 2]! * go + relax[k + 2]! * rel + fill[k + 2]! * full
       const h = (y - y0) / tall
-      // 底は支持面に粘りつき、上ほど大きく流れる
-      const slip = Math.min(1, Math.max(0, h)) ** 0.7
+      // 底は支持面に粘りつき、上ほど大きく流れる。薄くなるにつれて、上下がそろって動く
+      const slip = mix(Math.min(1, Math.max(0, h)) ** 0.7, 1, calm * 0.6), rise = s.top[o]! - bot[o]!
       pos[k] = x + dx[o]! * slip; pos[k + 2] = z + dz[o]! * slip
-      pos[k + 1] = y0 + bot[o]! * (1 - LEVEL * h) + h * thick[o]!
-      wet[v] = s.wet[o]!
+      pos[k + 1] = y0 + bot[o]! + h * rise
+      const l4 = v * 4
+      lay[l4] = h < 0.02 ? -1 : thick[o]!; lay[l4 + 1] = h * thick[o]!; lay[l4 + 2] = pos[k]!; lay[l4 + 3] = pos[k + 2]!
       // 溝が埋まった色の境目は上を向き、隣と同じ傾きになって反射がつながる
       const j = top[v]! * calm, a = N[k]! * (1 - j), b = N[k + 1]! + (1 - N[k + 1]!) * j, c = N[k + 2]! * (1 - j)
-      // 縦に潰れた分だけ上を向かせ、底と厚みの傾きに沿わせる
-      const up = (b * tall) / Math.max(0.03, thick[o]!), low = 1 - LEVEL * h
-      const nx = a - up * (bx[o]! * low + tx[o]! * h), nz = c - up * (bz[o]! * low + tz[o]! * h)
+      // 縦に潰れた分だけ上を向かせ、底と上面の傾きに沿わせる
+      const up = (b * tall) / Math.max(0.03, thick[o]!)
+      const nx = a - up * (bx[o]! * (1 - h) + tx[o]! * h), nz = c - up * (bz[o]! * (1 - h) + tz[o]! * h)
       const l = 1 / Math.sqrt(nx * nx + up * up + nz * nz || 1)
       nor[k] = nx * l; nor[k + 1] = up * l; nor[k + 2] = nz * l
     }
   }
 
-  /** 軸に沿った断面(半径と高さ)から、閉じた回転体を作る */
-  private turn(f: Film, at: number, x: (k: number) => number, z: (k: number) => number, r: (k: number) => number, y: (k: number) => number): void {
-    const { pos, nor } = f.drops!
-    for (let i = 0; i <= RINGS; i++) {
-      const k = i / RINGS, e = 1 / RINGS, a = Math.max(0, k - e), b = Math.min(1, k + e)
-      const R = i === 0 || i === RINGS ? 0 : Math.max(0, r(k)), Y = y(k), X = x(k), Z = z(k)
-      const ra = i <= 1 ? 0 : r(a), rb = i >= RINGS - 1 ? 0 : r(b)
-      let nr = y(b) - y(a), ny = ra - rb
-      if (i === 0) { nr = 0; ny = -1 } else if (i === RINGS) { nr = 0; ny = 1 }
-      const l = 1 / (Math.hypot(nr, ny) || 1)
-      for (let s = 0; s < SEGS; s++) {
-        const q = (at + i * SEGS + s) * 3, c = Math.cos((s / SEGS) * 2 * Math.PI), d = Math.sin((s / SEGS) * 2 * Math.PI)
-        pos[q] = X + R * c; pos[q + 1] = Y; pos[q + 2] = Z + R * d
-        nor[q] = c * nr * l; nor[q + 1] = ny * l; nor[q + 2] = d * nr * l
-      }
-    }
-  }
-  private hide(f: Film, at: number): void { f.drops!.pos.fill(0, at * 3, (at + PART_VERTS) * 3) }
-
   /** 糸: 太い首が伸びて細り、上端から切れて液面へ引き戻される */
   private strand(f: Film, at: number, s: Strand, t: number): void {
-    const o = f.sheet.at(s.ix, s.iz), S = f.sheet, end = s.snap + MELT.recoil
-    const film = S.y0 + S.bot[o]! * (1 - LEVEL) + S.thick[o]!, tip0 = S.y1
-    const base = s.hang ? mix(film, this.hanging(S, s.hang, t) + s.hang.r * 1.4, 1 - Math.max(0, S.wet[o]!)) : film
-    if (t < 1.5 || t >= end || tip0 - base < 0.004) { this.hide(f, at); return }
+    const o = f.sheet.at(s.ix, s.iz), S = f.sheet, end = s.snap + MELT.recoil, m = f.drops!
+    const film = S.y0 + S.top[o]!, tip0 = S.y1, thick = S.top[o]! - S.bot[o]!
+    const base = s.hang ? mix(film, hanging(S.y0, s.hang, t) + s.hang.r * 1.4, 1 - ease(0, 0.4, S.wet[o]!)) : film
+    if (t < 1.5 || t >= end || tip0 - base < 0.004) { conceal(m, at); return }
     const cut = t < s.snap ? 0 : ((t - s.snap) / MELT.recoil), back = 1 - (1 - cut) ** 2.2
-    const foot = base - Math.min(0.03, S.thick[o]! * 0.5), tip = mix(tip0 + 0.012, foot + 0.02, back), tall = tip0 - base
+    const foot = base - Math.min(0.03, thick * 0.5), tip = mix(tip0 + 0.012, foot + 0.02, back), tall = tip0 - base
     // 太いうちは塊の底の中央で支え、細るにつれて見える縁へ寄る。付け根は底からはみ出さない
     const mid = neck(t) * (1 - 0.3 * back), lean = 1 - Math.min(1, Math.max(0, (mid - 0.04) / 0.22)), sx = s.x - s.ox * (1 - lean), sz = s.z - s.oz * (1 - lean)
     const flare = Math.min(0.2, tall * 0.7, Math.max(0.01, 0.35 - Math.hypot(s.ox, s.oz) * lean - mid)) * (1 - ease(20, s.snap, t) * 0.35)
     // 切れる間際に上寄りがくびれ、上の付け根も細って離れる
     const pinch = ease(s.snap - 5, s.snap, t), head = flare * (1 - pinch) ** 1.3
-    const bx = sx + S.dx[o]!, bz = sz + S.dz[o]!, sway = 0.03 * ease(10, 22, t) * (1 - back)
+    const go = 1 - ease(14, FILM_END, t), bx = sx + S.dx[o]! * go, bz = sz + S.dz[o]! * go, sway = 0.03 * ease(10, 22, t) * (1 - back)
     const drop = cut > 0 ? 0.034 * (1 - cut * 0.4) : 0
-    this.turn(f, at,
+    revolve(m, at,
       k => mix(bx, sx, k) + sway * Math.sin(Math.PI * k), k => mix(bz, sz, k) - sway * 0.6 * Math.sin(Math.PI * k),
       k => {
         const thin = mid * (1 - 0.72 * pinch * Math.exp(-(((k - 0.8) / 0.22) ** 2)))
@@ -620,54 +730,33 @@ export class Melt {
       },
       k => mix(foot, tip, k))
   }
+}
 
-  /** 雫の下端の高さ */
-  private hanging(S: Sheet, d: Drip, t: number): number {
-    const out = ease(d.start - 5, d.start + 1, t)
-    return Math.max(d.y, S.y0 - (MELT.droop * 0.75 + 0.06) * out - 0.5 * RULES.gravity * Math.max(0, (t - d.start) / RULES.tickHz) ** 2)
-  }
-
-  /** 塊が落ち始めたら、載っているしずくも一緒に下がる */
-  private ride(on: number): number {
-    const b = this.pour.left[on]?.body
-    if (!b || b.mode !== 'fall') return 0
-    return -0.5 * RULES.gravity * Math.max(0, (this.tick - RULES.squeezeTicks) / RULES.tickHz) ** 2
-  }
-
-  /** 支持面に残る、ふちの丸いしずく */
-  private dome(f: Film, at: number, x: number, y: number, z: number, r: number, h: number): void {
-    if (r < 0.004 || h < 0.002) { this.hide(f, at); return }
-    // 底の平らな円から縁を回り、頂上へ
-    this.turn(f, at, () => x, () => z,
-      k => (k < 0.2 ? r * (k / 0.2) * 0.97 : r * Math.cos(((k - 0.2) / 0.8) * Math.PI * 0.5)),
-      k => y + (k < 0.2 ? -0.004 : h * Math.sin(((k - 0.2) / 0.8) * Math.PI * 0.5)))
-  }
-
-  private bead(f: Film, at: number, b: Bead, t: number): void {
-    const S = f.sheet, o = S.at(b.ix, b.iz), grow = ease(b.from, b.from + 2.6, t), go = Math.max(0, (t - RULES.squeezeTicks + 1) / (b.gone - RULES.squeezeTicks + 1))
-    const left = go < 1 ? 1 - go ** 1.7 : 0
-    // 退いてくる液膜のふちをそのまま引き継ぎ、寄りきって丸くなる
-    const edge = Math.min(0.42, S.reach * (1 - S.ebb) + b.hold), r = Math.max(b.r, edge * mix(1, 0.86, ease(25, 27, t))) * left, h = b.r * MELT.beadHeight * grow * Math.sqrt(left)
-    if (t < b.from || !left) { this.hide(f, at); return }
-    // 広いうちは壁の内側へ寄せ、箱の外へはみ出させない
-    const inside = (v: number): number => Math.min(4 - r, Math.max(r, v))
-    this.dome(f, at, inside(b.x + S.dx[o]! * 0.4), b.y + S.bot[o]! * 0.4 + this.ride(b.under), inside(b.z + S.dz[o]! * 0.4), r, h)
-  }
-
-  /** 垂れの先から離れ、最初の支持面で止まって広がる */
-  private drip(f: Film, at: number, d: Drip, t: number): void {
-    const S = f.sheet, o = S.at(d.ix, d.iz)
-    if (t < d.start - 5 || t >= MELT.end) { this.hide(f, at); return }
-    const out = ease(d.start - 5, d.start + 1, t), last = 1 - ease(MELT.end - 6, MELT.end, t) ** 1.5
-    const x = d.x + S.dx[o]! * 0.3, z = d.z + S.dz[o]! * 0.3
-    if (t >= d.land) {
-      const k = ease(d.land, d.land + 4, t)
-      this.dome(f, at, x, d.y + this.ride(d.under), z, d.r * mix(0.9, 1.9, k) * last, d.r * mix(1.5, 0.5, k) * Math.sqrt(last))
-      return
+/** 軸に沿った断面(半径と高さ)から、閉じた回転体を作る */
+export function revolve({ pos, nor }: { pos: Float32Array; nor: Float32Array }, at: number, x: (k: number) => number, z: (k: number) => number, r: (k: number) => number, y: (k: number) => number): void {
+  for (let i = 0; i <= RINGS; i++) {
+    const k = i / RINGS, e = 1 / RINGS, a = Math.max(0, k - e), b = Math.min(1, k + e)
+    const R = i === 0 || i === RINGS ? 0 : Math.max(0, r(k)), Y = y(k), X = x(k), Z = z(k)
+    const ra = i <= 1 ? 0 : r(a), rb = i >= RINGS - 1 ? 0 : r(b)
+    let nr = y(b) - y(a), ny = ra - rb
+    if (i === 0) { nr = 0; ny = -1 } else if (i === RINGS) { nr = 0; ny = 1 }
+    const l = 1 / (Math.hypot(nr, ny) || 1)
+    for (let s = 0; s < SEGS; s++) {
+      const q = (at + i * SEGS + s) * 3, c = Math.cos((s / SEGS) * 2 * Math.PI), d = Math.sin((s / SEGS) * 2 * Math.PI)
+      pos[q] = X + R * c; pos[q + 1] = Y; pos[q + 2] = Z + R * d
+      nor[q] = c * nr * l; nor[q + 1] = ny * l; nor[q + 2] = d * nr * l
     }
-    const low = this.hanging(S, d, t), r = d.r * out * last
-    // 上へ細い尾を引く雫。尾は離れたあと縮む
-    const tail = r * (2.1 + 2.6 * ease(d.start - 2, d.start + 4, t) * (1 - ease(d.start + 5, d.start + 13, t)))
-    this.turn(f, at, () => x, () => z, k => (k < 0.45 ? r * Math.sin((k / 0.45) * Math.PI * 0.5) ** 0.75 : r * (1 - (k - 0.45) / 0.55) ** 1.35), k => low + tail * k * (0.55 + 0.45 * k))
   }
+}
+const conceal = ({ pos }: { pos: Float32Array }, at: number): void => { pos.fill(0, at * 3, (at + PART_VERTS) * 3) }
+
+/** 雫の下端の高さ。垂れの先で膨らみ、離れたあとは自由落下 */
+export function hanging(y0: number, d: Pick<Drip, 'start' | 'y'>, t: number): number {
+  const out = ease(d.start - 5, d.start + 1, t)
+  return Math.max(d.y, y0 - (MELT.droop * 0.75 + 0.06) * out - 0.5 * RULES.gravity * Math.max(0, (t - d.start) / RULES.tickHz) ** 2)
+}
+/** 上へ細い尾を引く雫。尾は離れたあと縮む。since は離れてからの tick */
+export function teardrop(m: { pos: Float32Array; nor: Float32Array }, x: number, z: number, low: number, r: number, since: number): void {
+  const tail = r * (2.1 + 2.6 * ease(-2, 4, since) * (1 - ease(5, 13, since)))
+  revolve(m, 0, () => x, () => z, k => (k < 0.45 ? r * Math.sin((k / 0.45) * Math.PI * 0.5) ** 0.75 : r * (1 - (k - 0.45) / 0.55) ** 1.35), k => low + tail * k * (0.55 + 0.45 * k))
 }

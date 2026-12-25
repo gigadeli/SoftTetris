@@ -5,30 +5,35 @@ import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
 import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
 import { landingsAhead, meltAhead } from './ahead'
+import { Grip, type Point } from './grip'
 import { ICONS } from './icons'
-import { Stage, guideCells, occluders } from './stage'
+import { Stage, guideCells, guideMarks, occluders } from './stage'
 import { load, save } from './store'
-import { TOY, Toy, type ToyCase } from './toy'
+import { Toy } from './toy'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T
 type Screen = 'start' | 'game' | 'toy'
 /** ボタンの地色。どれも濃い文字が読める明るさにそろえる */
 const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80']
 
+const HIGH = '高すぎて、ここには置けません', FAR = 'この向きでは、そこに届きません', HINT = '箱の中をなぞって動かし、「落とす」で離す'
+
 /**
  * 遊んでいる最中に押すボタン。払った直後や、もう一方の指が画面に残っているときは click が届かないので、
  * 指を離した瞬間を直接拾う。キーボードや読み上げからの click はそのまま受ける。
+ * mark は押した時点の相手で、離すまでに入れ替わっていたら fresh が退ける
  */
-function press(el: HTMLElement, act: () => void): void {
-  let id = -1, done = -1e9
-  el.addEventListener('pointerdown', e => { if (e.button === 0) id = e.pointerId })
+function press(el: HTMLElement, act: () => void, mark: () => number = () => 0, fresh: (at: number, now: number) => boolean = () => true): void {
+  let id = -1, at = 0, done = -1e9
+  el.addEventListener('pointerdown', e => { if (e.button === 0) { id = e.pointerId; at = mark() } })
   el.addEventListener('pointercancel', () => { id = -1 })
   el.addEventListener('pointerup', e => {
     if (e.pointerId !== id) return
     id = -1
     const r = el.getBoundingClientRect()
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return
-    done = performance.now(); act()
+    done = performance.now()   // このあと届く互換の click は、どの場合も二重に数えない
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom || !fresh(at, mark())) return
+    act()
   })
   el.addEventListener('click', () => { if (performance.now() - done > 500) act() })
 }
@@ -59,6 +64,10 @@ export class App {
   private seenFrames = 0
   private sayTimer = 0
   private skipOver = false
+  /** 基準シーンの状態が変わった知らせ。検証場(?lab)だけが使う */
+  onToy: (() => void) | null = null
+  private mouse: [number, number] | null = null
+  readonly grip = this.makeGrip()
 
   constructor(readonly lab = false) {
     this.audio = new JellyAudio(p => this.hear(p))
@@ -100,12 +109,14 @@ export class App {
     this.view.guide = 0
     this.guideKey = ''
     this.audio.reset()
+    this.grip.cancel()
+    $('say').classList.remove('on')
     const rig = this.view.rig
     rig.turn = 0; rig.top = false
     this.pressTop()
     if (s === 'game') { rig.base = CAMERA.azimuth; rig.frameTop = 7.3; rig.frameHalf = 2.3; rig.frameLow = -0.45; rig.frameX = rig.frameZ = 2 }
     else { this.toy.setup(s === 'start' ? 'normal' : this.toy.kind); this.frameToy(); this.tint(0) }
-    this.toyLabel()
+    this.onToy?.()
     this.layout()
   }
 
@@ -119,15 +130,18 @@ export class App {
     rig.snap()
   }
 
+  /** 検証場(?lab)が足す操作列。通常の画面にはない */
+  private get toybar(): HTMLElement | null { return document.getElementById('toybar') }
+
   private bars(): void {
     $('hud').hidden = this.screen === 'start'
     $('dock').hidden = this.screen !== 'game'
-    $('toybar').hidden = this.screen !== 'toy'
+    if (this.toybar) this.toybar.hidden = this.screen !== 'toy'
   }
 
   /** 操作パネルを初めて描くときの待ちを、開始画面のうちに見えない濃さで済ませる */
   private async prime(): Promise<void> {
-    const all = [$('hud'), $('dock'), $('toybar')], dock = $('dock').classList
+    const all = [$('hud'), $('dock'), ...(this.toybar ? [this.toybar] : [])], dock = $('dock').classList
     const frames = async (n: number) => { while (n--) await new Promise(r => requestAnimationFrame(r)) }
     for (const b of all) { b.hidden = false; b.inert = true; b.style.opacity = '0.004' }
     dock.add('wait'); await frames(3)
@@ -141,21 +155,24 @@ export class App {
     this.game = new Game(seed)
     this.game.autoDropSec = this.saved.auto
     this.show('game')
+    if (!this.saved.hinted) this.say(HINT, Infinity)
     $('cleared').textContent = '0'; $('chain').textContent = '0'
   }
 
   layout(): void {
+    this.grip.cancel()
     const w = innerWidth, h = innerHeight
     this.view.resize(w, h, devicePixelRatio || 1)
     const pad = this.view.rig.pad
-    const bar = this.screen === 'game' ? $('dock') : $('toybar')
-    const wide = w > 760
+    const bar = this.screen === 'game' ? $('dock') : this.toybar
+    // 横に持った電話は幅が狭くても、文字を左、箱を右に並べる
+    const wide = w > 760 || w > h * 1.2
     pad.left = pad.right = pad.top = 0; pad.bottom = 0
     if (this.screen === 'start') {
       if (wide) pad.left = w * 0.36
       else pad.bottom = $('start').querySelector('h1')!.getBoundingClientRect().top > 0 ? h - $('start').querySelector('h1')!.getBoundingClientRect().top : 0
     } else {
-      pad.bottom = h - bar.getBoundingClientRect().top + 4
+      pad.bottom = bar ? h - bar.getBoundingClientRect().top + 4 : 0
       pad.top = wide ? 6 : 56
     }
   }
@@ -166,16 +183,19 @@ export class App {
     const e = $('say')
     e.textContent = text; e.classList.add('on')
     clearTimeout(this.sayTimer)
-    this.sayTimer = window.setTimeout(() => e.classList.remove('on'), ms)
+    if (ms < Infinity) this.sayTimer = window.setTimeout(() => e.classList.remove('on'), ms)
   }
+  /** 出しっぱなしの案内を、まだその文なら引っ込める */
+  private unsay(text: string): void { const e = $('say'); if (e.textContent === text) e.classList.remove('on') }
 
   setPaused(on: boolean): void {
     if (this.screen !== 'game' && this.screen !== 'toy') return
     if (this.over || this.paused === on) return
     this.paused = on
+    this.grip.cancel()
     $('paused').classList.toggle('open', on)
     if (on) { this.audio.pause(); $('resume').focus({ preventScroll: true }) }
-    else { this.audio.resume(); this.acc = 0 }
+    else this.audio.resume()
   }
 
   // ---- 入力 ----
@@ -184,13 +204,6 @@ export class App {
     for (const b of document.querySelectorAll<HTMLElement>('#dock [data-do] i')) b.innerHTML = ICONS[(b.parentElement!.dataset.do as keyof typeof ICONS)] ?? ''
     $('pause').innerHTML = ICONS.pause
     this.muteIcon()
-    const cases = document.querySelector('.cases')!
-    for (const k of Object.keys(TOY) as ToyCase[]) {
-      const b = document.createElement('button')
-      b.textContent = TOY[k].label; b.dataset.kind = k; b.setAttribute('role', 'radio')
-      b.onclick = () => { this.toy.setup(k); this.frameToy(); this.audio.reset(); this.toyLabel() }
-      cases.append(b)
-    }
     const wake = () => { void this.audio.start().then(ok => { if (!ok) this.say('音を読み込めませんでした。もう一度押すと再試行します', 3000) }) }
     addEventListener('pointerdown', wake, { capture: true })
     // タッチでは、指を離すまで音声の開始を許さないブラウザがある
@@ -198,8 +211,6 @@ export class App {
     addEventListener('keydown', wake, { capture: true })
 
     $('play').onclick = () => this.startGame()
-    $('toy').onclick = () => { this.show('toy') }
-    press($('toydrop'), () => this.toyPress())
     $('pause').onclick = () => this.setPaused(true)
     $('resume').onclick = () => this.setPaused(false)
     $('restart').onclick = () => { this.audio.resume(); if (this.screen === 'toy') this.show('toy'); else this.startGame() }
@@ -216,7 +227,11 @@ export class App {
       this.applyQuality(qual.value === 'auto' ? 'high' : (qual.value as QualityName)); this.layout()
     }
 
-    for (const b of document.querySelectorAll<HTMLElement>('#dock [data-do]')) press(b, () => this.act(b.dataset.do!))
+    for (const b of document.querySelectorAll<HTMLElement>('#dock [data-do]')) {
+      const what = b.dataset.do!, view = ['left', 'right', 'top'].includes(what), sure = what === 'drop' || what === 'gentle'
+      // 前のピースを離した指が残っていても、次のピースには効かせない。落とすのは、押したときに見えていた一つだけ
+      press(b, () => this.act(what), () => this.game.piece?.id ?? 0, (at, now) => view || (at ? at === now : !sure))
+    }
     addEventListener('keydown', e => this.key(e, true))
     addEventListener('keyup', e => this.key(e, false))
     this.pointer()
@@ -226,12 +241,14 @@ export class App {
   }
 
   private away(): void {
+    this.grip.cancel()
     this.game.setLow(false)
     if (this.lab) return
     if (this.screen === 'game' && !this.over && this.game.phase !== 'over') this.setPaused(true)
     else this.audio.pause()
   }
-  private back(): void { this.last = performance.now(); this.acc = 0; if (!this.paused) this.audio.resume() }
+  /** 離れていた間を進めないよう、時刻の基準だけを取り直す。補間の端数は残し、止めた画を動かさない */
+  private back(): void { this.last = performance.now(); if (!this.paused) this.audio.resume() }
 
   private muteIcon(): void {
     const b = $('mute')
@@ -241,15 +258,11 @@ export class App {
   }
   private pressTop(): void { document.querySelector('[data-do=top]')!.setAttribute('aria-pressed', String(this.view.rig.top)) }
 
-  private toyPress(): void {
+  toyPress(): void {
     if (this.toy.state === 'ready') this.toy.drop()
     // 落ちている途中の連打で、着地を見る前に消してしまわない
     else if (this.stage.world.time - this.toy.droppedAt > 0.35) { this.audio.reset(); this.toy.again() }
-    this.toyLabel()
-  }
-  private toyLabel(): void {
-    $('toydrop').querySelector('span')!.textContent = this.toy.state === 'ready' && !this.toy.waiting ? '落とす' : 'もう一度'
-    for (const b of document.querySelectorAll<HTMLElement>('.cases button')) b.setAttribute('aria-checked', String(b.dataset.kind === this.toy.kind))
+    this.onToy?.()
   }
 
   private steer(dir: 'right' | 'left' | 'back' | 'front'): void {
@@ -270,6 +283,8 @@ export class App {
   act(what: string, back = false): void {
     if (this.paused || this.over) return
     const rig = this.view.rig
+    // 視点が変わると、押し始めに決めた向きが画面と合わなくなる。つかみ直してもらう
+    if (what === 'left' || what === 'right' || what === 'top') this.grip.cancel()
     switch (what) {
       case 'spin': case 'tilt': case 'roll': this.spin(what, back); return
       case 'left': rig.turn--; return
@@ -281,7 +296,7 @@ export class App {
   }
 
   private letGo(low: boolean): void {
-    if (this.game.phase === 'hold' && !this.game.target()) { this.say('ここは高すぎて収まりません'); return }
+    if (this.game.phase === 'hold' && !this.game.target()) { this.say(HIGH, Infinity); return }
     this.game.release(low)
   }
 
@@ -321,42 +336,46 @@ export class App {
   }
 
   /** 箱の中をなぞるとピース、箱の外(台座)を払うと視点が動く */
+  private makeGrip(): Grip {
+    const app = this
+    return new Grip({
+      get game() { return app.game },
+      get playing() { return app.screen === 'game' && app.game.phase !== 'over' },
+      eye: () => app.view.sight(),
+      slide: a => { app.view.rig.drag = a },
+      turn: s => { app.view.rig.turn += s },
+      far: () => app.say(FAR, 1800),
+      tap: () => { if (app.screen === 'toy') app.toyPress() },
+    })
+  }
+
   private pointer(): void {
-    const c = this.canvas
-    let mode: 'piece' | 'turn' | null = null, id = -1, sx = 0, sy = 0, ox = 0, oz = 0, plane = 0, moved = false, t0 = 0
+    const c = this.canvas, { grip } = this
+    const at = (e: PointerEvent): Point => ({ id: e.pointerId, x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse', time: e.timeStamp })
     c.addEventListener('pointerdown', e => {
-      if (mode || this.paused || this.over || this.screen === 'start') return
-      id = e.pointerId; sx = e.clientX; sy = e.clientY; moved = false; t0 = performance.now()
-      const p = this.game.piece
-      plane = (p?.y ?? 0) + 0.5
-      const hit = this.view.pick(sx, sy, plane), floor = this.view.pick(sx, sy, 0)
-      const inside = (q: [number, number] | null, m: number) => !!q && q[0] > -m && q[0] < 4 + m && q[1] > -m && q[1] < 4 + m
-      const inBox = inside(hit, 0.7) || inside(floor, 0.1)
-      if (this.screen === 'game' && p && this.game.phase === 'hold' && inBox && hit) { mode = 'piece'; ox = hit[0] - p.x; oz = hit[1] - p.z }
-      else mode = 'turn'
-      c.setPointerCapture(id)
+      if (e.button !== 0 || this.paused || this.over || this.screen === 'start') return
+      if (grip.down(at(e))) { c.setPointerCapture(e.pointerId); this.cursor() }
     })
     c.addEventListener('pointermove', e => {
-      if (!mode || e.pointerId !== id) return
-      if (Math.hypot(e.clientX - sx, e.clientY - sy) > 7) moved = true
-      if (mode === 'piece') {
-        const q = this.view.pick(e.clientX, e.clientY, plane)
-        if (q && moved) this.game.moveTo(q[0] - ox, q[1] - oz)
-      } else if (moved) this.view.rig.drag = -Math.max(-1, Math.min(1, (e.clientX - sx) / 260)) * 0.9
+      this.mouse = e.pointerType === 'mouse' ? [e.clientX, e.clientY] : null
+      if (grip.mode) grip.move(at(e)); else this.cursor()
     })
-    const end = (e: PointerEvent) => {
-      if (!mode || e.pointerId !== id) return
-      if (mode === 'turn') {
-        const dx = e.clientX - sx
-        this.view.rig.drag = 0
-        if (Math.abs(dx) > 48) this.view.rig.turn -= Math.sign(dx)
-        else if (!moved && this.screen === 'toy' && performance.now() - t0 < 400) this.toyPress()
-      }
-      mode = null
-    }
-    c.addEventListener('pointerup', end)
-    c.addEventListener('pointercancel', e => { if (e.pointerId === id) { mode = null; this.view.rig.drag = 0 } })
+    c.addEventListener('pointerup', e => { grip.up(at(e)); this.cursor() })
+    for (const t of ['pointercancel', 'lostpointercapture'] as const) c.addEventListener(t, e => { grip.cancel(e.pointerId); this.cursor() })
+    c.addEventListener('pointerleave', () => { this.mouse = null })
     c.addEventListener('contextmenu', e => e.preventDefault())
+  }
+
+  /** つかめる所、つかんでいる間、箱を回せる所をカーソルで示す */
+  private cursor(): void {
+    const { grip } = this
+    let s = ''
+    if (grip.mode) s = grip.mode === 'piece' ? 'grabbing' : grip.mode === 'turn' ? 'ew-resize' : ''
+    else if (this.mouse && !this.paused && !this.over && this.screen === 'game') {
+      const over = this.game.phase !== 'over' && grip.look(this.view.sight(), ...this.mouse)
+      s = !over ? 'ew-resize' : this.game.phase === 'hold' ? 'grab' : ''
+    }
+    if (this.canvas.style.cursor !== s) this.canvas.style.cursor = s
   }
 
   // ---- 進行 ----
@@ -406,7 +425,8 @@ export class App {
 
   private frame(now: number): void {
     requestAnimationFrame(t => this.frame(t))
-    const raw = (now - this.last) / 1000
+    // 戻った直後は、描画の時刻が取り直した基準より少し前のことがある
+    const raw = Math.max(0, (now - this.last) / 1000)
     this.last = now
     if (raw < 0.1) this.frameSec += (raw - this.frameSec) * 0.05
     const t0 = performance.now()
@@ -461,12 +481,15 @@ export class App {
     v.guide += (aim - v.guide) * (aim ? 0.14 : 0.35)
     if (v.guide < 0.004) v.guide = 0
     $('dock').classList.toggle('wait', this.screen === 'game' && !p)
-    if (!p) { if (this.guideKey) { this.guideKey = ''; for (const id of g.board.blobs.keys()) v.setFade(id, 1) } return }
+    if (!p) { if (this.guideKey) { this.guideKey = ''; this.used(); this.unsay(HIGH); this.cursor(); for (const id of g.board.blobs.keys()) v.setFade(id, 1) } return }
     // 構えたピースが高くなる終盤だけ、枠を少し広げる
     rig.frameTop = Math.max(7.3, g.hoverY(p, false) + 2.0)
-    const key = `${p.id},${p.x},${p.z},${p.mat.join('')},${rig.turn},${rig.top}`
-    if (key === this.guideKey) return
-    this.guideKey = key
+    const seen = this.grip.touch && this.grip.mode === 'piece'
+    const key = `${p.id},${p.x},${p.z},${p.mat.join('')},${rig.turn},${rig.top}`, all = `${key},${seen}`
+    if (all === this.guideKey) return
+    if (this.guideKey && !this.guideKey.startsWith(key)) this.used()
+    this.guideKey = all
+    this.cursor()
     const t = g.target(p)
     const h = g.board.heights()
     // 入らない場所でも、どの列の上にいるかは示す
@@ -476,11 +499,19 @@ export class App {
     v.guideTint.setRGB(c[0] * 0.9 + 0.05, c[1] * 0.9 + 0.05, c[2] * 0.9 + 0.05)
     const under = new Set(cells.map(q => `${q[0]},${q[2]}`))
     const nums = h.flatMap((row, z) => row.map((y, x) => ({ x, z, y, h: y, a: under.has(`${x},${z}`) || y === 0 ? 0 : rig.top ? 0.7 : 0.34 }))).filter(n => n.a > 0)
-    v.setGuide(guideCells(cells), nums, rig.top ? rig.aimAzimuth - (CAMERA.azimuth * Math.PI) / 180 : rig.aimAzimuth)
+    v.setGuide(guideCells(cells), nums, rig.top ? rig.aimAzimuth - (CAMERA.azimuth * Math.PI) / 180 : rig.aimAzimuth,
+      seen ? guideMarks(cells, rig.aimAzimuth, rig.top) : [])
+    if (t) this.unsay(HIGH); else this.say(HIGH, Infinity)
     const block = t ? occluders(g, t.cells, rig.aimAzimuth, rig.top ? 1.5 : (CAMERA.elevation * Math.PI) / 180) : new Set<number>()
     for (const id of g.board.blobs.keys()) v.setFade(id, block.has(id) ? 0.26 : 1)
     v.setFade(p.id, rig.top ? 0.5 : 1)
     $('dock').classList.toggle('bad', !t)
+  }
+
+  /** 初めての案内は、何か一つ動かしたら役目を終える */
+  private used(): void {
+    this.unsay(HINT)
+    if (!this.saved.hinted) { this.saved.hinted = true; save(this.saved) }
   }
 
   get qualityLabel(): string { return `${this.view.qualityName} ${this.view.size} ×${this.view.resScale.toFixed(2)} 層${QUALITY[this.view.qualityName].layers}` }

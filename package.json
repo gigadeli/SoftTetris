@@ -15,7 +15,8 @@
     "start:check": "node scripts/start.mjs",
     "shots": "node scripts/shots.mjs",
     "listen": "node scripts/listen.mjs",
-    "melt": "node scripts/melt.mjs"
+    "melt": "node scripts/melt.mjs",
+    "slime": "node scripts/slime.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

@@ -1,5 +1,6 @@
 import { LOOK } from '../tuning'
 import { SINK } from './dents'
+import { RIM_GLSL } from './liquid'
 
 /** 全パスで共通のスタジオ、台座、光の計算。色は線形空間。 */
 export const COMMON = /* glsl */ `
@@ -227,23 +228,25 @@ void main() {
 export const JELLY_VERT = SINK + /* glsl */ `
 in vec3 rest;
 in float wet;                       // 溶けた液膜だけが持つ。負になった所は、もう退いて乾いている
+in vec4 lay;                        // 液だけが持つ [厚み。上面だけが正, 高さ, 位置xz]。ふつうの塊では先頭が0
 uniform float uSink;
-out vec3 vPos; out vec3 vNor; out vec3 vRest; out float vWet;
+out vec3 vPos; out vec3 vNor; out vec3 vRest; out vec4 vLay;
 void main() {
-  vNor = normal; vRest = rest; vWet = wet;
+  vNor = normal; vRest = rest; vLay = lay;
   vPos = sink(position, vNor, uSink);
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }
 `
-export const GBUFFER_FRAG = COMMON + /* glsl */ `
-in vec3 vPos; in vec3 vNor; in vec3 vRest; in float vWet;
+export const GBUFFER_FRAG = COMMON + RIM_GLSL + /* glsl */ `
+in vec3 vPos; in vec3 vNor; in vec3 vRest; in vec4 vLay;
 uniform float uId;
 uniform int uMode;                  // 0: 手前の1層目, 1: 続く層の表, 2: 裏
 uniform usampler2D uPrevFront, uPrevBack;
 layout(location = 0) out uvec4 outHit;
 void main() {
-  if (vWet < 0.0) discard;
   float t = distance(vPos, uCam);
+  vec3 n = normalize(vNor);
+  if (vLay.x != 0.0 && !rim(n, t, (vPos - uCam) / t, vLay)) discard;
   ivec2 px = ivec2(gl_FragCoord.xy);
   if (uMode == 1) {
     uvec4 f = texelFetch(uPrevFront, px, 0);
@@ -256,7 +259,6 @@ void main() {
     uvec4 f = texelFetch(uPrevFront, px, 0);
     if (float(f.w) != uId || t <= unpackHit(f).t) discard;
   }
-  vec3 n = normalize(vNor);
   // 型から抜いたゼリーの、ごく浅いうねり。静止形状に貼りつき、変形と一緒に動く
   vec3 w = vRest * vec3(7.1, 6.3, 6.7);
   n = normalize(n + 0.011 * vec3(sin(w.y + 1.7 * sin(w.z)), sin(w.z + 1.3 * sin(w.x)), sin(w.x + 1.5 * sin(w.y))));
@@ -264,27 +266,46 @@ void main() {
 }
 `
 
+/** 液の色の地図。高さごとに吸収、続いて散乱が並ぶ */
+const DYE_GLSL = /* glsl */ `
+uniform mediump sampler2DArray uPool;
+vec3 dyeAt(vec2 p, float layer) { float g = float(textureSize(uPool, 0).x); return textureLod(uPool, vec3((clamp(p, 0.0, 4.0) * 0.25 * (g - 1.0) + 0.5) / g, layer), 0.0).rgb; }
+vec3 dye(vec2 p, float lv) { return dyeAt(p, lv) * 4.0; }
+vec3 milk(vec2 p, float lv) { return dyeAt(p, lv + 7.0); }
+`
+
 /** 光源から見た厚み。表を引き、裏を足すと通過距離になる */
 export const LIGHTMAP_VERT = SINK + /* glsl */ `
-in float wet;
+in vec4 lay;
 uniform mat4 uLightMat; uniform float uSink;
-out float vD; out float vWet;
-void main() { vec3 n = normal; vWet = wet; vec4 p = uLightMat * vec4(sink(position, n, uSink), 1.0); vD = p.z; gl_Position = vec4(p.xy, 0.0, 1.0); }
+out float vD; out vec4 vLay;
+void main() { vec3 n = normal; vLay = lay; vec4 p = uLightMat * vec4(sink(position, n, uSink), 1.0); vD = p.z; gl_Position = vec4(p.xy, 0.0, 1.0); }
 `
 export const LIGHTMAP_FRAG = /* glsl */ `
-precision highp float;
-in float vD; in float vWet;
-uniform vec3 uAbsorb; uniform float uFade; uniform float uSpan;
+precision highp float; precision highp int;
+` + RIM_GLSL + DYE_GLSL + /* glsl */ `
+in float vD; in vec4 vLay;
+uniform vec3 uAbsorb; uniform float uFade, uSpan, uDense, uStain;
 out vec4 outColor;
-void main() { if (vWet < 0.0) discard; float s = (gl_FrontFacing ? -1.0 : 1.0) * vD * uSpan * uFade; outColor = vec4(uAbsorb * s, s); }
+void main() {
+  float s = (gl_FrontFacing ? -1.0 : 1.0) * vD * uSpan * uFade;
+  vec3 a = uAbsorb;
+  if (vLay.x != 0.0) {
+    // 縁を画素ごとに切ると表と裏が釣り合わないので、液になったら上面だけで厚みを数える
+    float e, u, h = max(0.0, edge(shore(vLay.zw), abs(vLay.x), e, u));
+    s = mix(s, vLay.x > 0.0 && vLay.y > 0.97 * vLay.x ? vLay.x * h * 1.2423 : 0.0, uBody);
+    a = mix(a, dye(vLay.zw, uLevel), uStain);
+  }
+  outColor = vec4(a * uDense * s, s);
+}
 `
 
 /** 1層ぶんのゼリーを、奥の画像の上に重ねる */
-export const SHADE_FRAG = COMMON + /* glsl */ `
+export const SHADE_FRAG = COMMON + DYE_GLSL + /* glsl */ `
 in vec2 vUv;
 uniform usampler2D uFront, uBack;
 uniform sampler2D uBehind;
-uniform sampler2D uBlobs;           // [吸収 rgb, 表示濃度] [散乱 rgb, 反射の強さ] [潰れ, 色の濃縮, 隣と溶け合う度合い]
+uniform sampler2D uBlobs;           // [吸収 rgb, 表示濃度] [散乱 rgb, 反射の強さ] [潰れ, 色の濃縮, 隣と溶け合う度合い, 液の高さ+1と色の地図の割合]
 uniform int uMarch, uLightSteps, uTouch;
 out vec4 outColor;
 
@@ -348,7 +369,13 @@ void main() {
   vec3 rd = rayDir(vUv);
   vec3 P = uCam + rd * f.t;
   vec4 mA = texelFetch(uBlobs, ivec2(int(f.id), 0), 0), mS = texelFetch(uBlobs, ivec2(int(f.id), 1), 0);
-  vec3 mP = texelFetch(uBlobs, ivec2(int(f.id), 2), 0).xyz;
+  vec4 mP = texelFetch(uBlobs, ivec2(int(f.id), 2), 0);
+  if (mP.w >= 1.0) {
+    // 液の色は塊ごとではなく、場所ごとに決まる
+    float lv = floor(mP.w) - 1.0, k = fract(mP.w) / 0.999;
+    mA.rgb = mix(mA.rgb, dye(P.xz, lv), k);
+    mS.rgb = mix(mS.rgb, milk(P.xz, lv), k);
+  }
   // 溶けて薄くなった膜は、厚みが減った分だけ色を濃く集める。ふだんは1
   vec3 absorb = mA.rgb * mA.w * mP.y;
   float sigS = SCATTER * mA.w * mP.y;
@@ -427,6 +454,8 @@ void main() {
   float open_ = exp(-occ * 1.5) * (1.0 - 0.8 * touch.w);
   vec3 sharp = panels(P, R, 0.05), silk = panels(P, R, 0.42);
   vec3 spec = (surroundings(R) * 0.85 * mix(0.10, 1.0, open_) * mix(1.0, 0.55, fall(-0.5, 0.1, R.y)) + mix(sharp * 0.80 + silk * 0.20, silk * 0.8, film) * open_) * fres;
+  // 平らに広がった液では面光源がそのまま広く映る。色が隠れない強さに抑え、丸い縁の光は残す
+  if (mP.w >= 1.0) spec = mix(spec, spec / (1.0 + 1.15 * dot(spec, vec3(0.333))), fall(0.05, 0.45, length(N.xz)) * mP.z);
   vec3 col = body * (1.0 - fres * mS.w) + spec * mS.w;
   // 消えかけの塊は、屈折の輪郭も残さず奥へ溶ける
   col = mix(texelFetch(uBehind, px, 0).rgb, col, smoothstep(0.0, 0.22, mA.w));
@@ -530,12 +559,13 @@ void main() {
 
 // ---- 着地の目安 ----
 export const GUIDE_VERT = /* glsl */ `
-in vec3 iPos; in vec4 iEdge; in vec4 iInfo;   // iInfo: [種別, 文字, 濃さ, 向き]
+in vec3 iPos; in vec4 iEdge; in vec4 iInfo;   // iInfo: [種別 0=着地点 1=数字 2=z一定の壁 3=x一定の壁 4=枠の外の印, 文字, 濃さ, 向き]。2以上は [種別, 幅, 奥行き]
 out vec2 vUv; out vec3 vPos; flat out vec4 vEdge; flat out vec4 vInfo;
 void main() {
   vUv = position.xy; vEdge = iEdge; vInfo = iInfo;
   vec2 q = position.xy;
-  vPos = iPos + vec3(q.x, 0.0, q.y);
+  if (iInfo.x > 1.5) q *= iInfo.yz;
+  vPos = iPos + (iInfo.x > 3.5 || iInfo.x < 1.5 ? vec3(q.x, 0.0, q.y) : iInfo.x > 2.5 ? vec3(0.0, q.y, q.x) : vec3(q, 0.0));
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }
 `
@@ -548,7 +578,8 @@ void main() {
   uvec4 g = texelFetch(uFront, ivec2(gl_FragCoord.xy), 0);
   float hidden = g.w > 0u && unpackHit(g).t < t - 0.05 ? 1.0 : 0.0;
   float a = 0.0; vec3 c = uTint;
-  if (vInfo.x < 0.5) {
+  if (vInfo.x > 3.5) { a = uValid > 0.5 ? 0.62 : 0.32; c = uTint * uTint * 0.7; }
+  else if (vInfo.x < 0.5 || vInfo.x > 1.5) {
     vec2 px = fwidth(vUv);
     float w = 0.045, e = 0.0, s = max(px.x * 1.2, 1e-4);
     vec4 d = vec4(vUv.x, 1.0 - vUv.x, vUv.y, 1.0 - vUv.y);

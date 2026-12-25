@@ -46,7 +46,8 @@ const firmness = (power: number): number => {
 }
 
 type Voice = {
-  id: number; born: number; power: number; f0: number; last: number
+  /** struck は触れた瞬間の、物理の時刻。近い接触をまとめる判定に使う */
+  id: number; born: number; struck: number; power: number; f0: number; last: number
   body: GainNode; oscs: OscillatorNode[]; squish: GainNode; squishTone: BiquadFilterNode
   pan: StereoPannerNode; far: BiquadFilterNode; out: GainNode
   point: readonly [number, number, number]
@@ -59,11 +60,11 @@ type Voice = {
   fresh: boolean
   stat: AudioStat
 }
-/** 途中で引ける、鳴らしっぱなしの音。from は鳴り始め */
-type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number }
+/** 途中で引ける、鳴らしっぱなしの音。from は鳴り始め。溶ける音は、どの波のものかを覚えておく */
+type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number; wave?: Wave }
 /**
  * 1回の消去で鳴らす溶ける音。予約から画面の消去までをまたいで持ち、途中で止めても1波に1回だけ、同じ素材で鳴らす。
- * set は予約したか鳴らした、shown は画面でもう消えた。
+ * set は予約したか鳴らした(時計が止まっている間に過ぎて、もう鳴らさないものも含む)、shown は画面でもう消えた。
  */
 type Wave = { key: number; layers: number; take?: number; set: boolean; shown: boolean; seeds: readonly number[]; stat?: MeltStat }
 
@@ -93,6 +94,8 @@ export class JellyAudio {
   private master!: GainNode
   private bus!: GainNode
   private room!: GainNode
+  private impulse!: AudioBuffer
+  private echo: ConvolverNode | null = null
   private grainBuf!: AudioBuffer
   private voices = new Map<number, Voice>()
   /** 直前の実音。弱い跳ね返りが、強い着地の記憶を上書きしないよう分ける */
@@ -107,6 +110,12 @@ export class JellyAudio {
   private sticking: Loose[] = []
   /** 溶ける音が前に出ている間。粘りは重ねない */
   private meltFrom = -9
+  /** 引いている途中で、まだ繋がっている声 */
+  private leaving = new Set<Voice>()
+  /** 音の時計が最後に進んだときの、音声時刻と実時刻(ms)。cut は、そのあと止まったと見て音を捨てたか */
+  private clock = { at: -1, seen: 0, cut: false }
+  /** アプリが時計を起こすよう頼み、まだ動き出したのを見ていない */
+  private waking = false
 
   constructor(private listen: Listener) {}
 
@@ -128,7 +137,8 @@ export class JellyAudio {
   async start(): Promise<boolean> {
     try {
       // 先に用意した出力の停止と入れ違いにならないよう、状態を見ずに再開を頼む
-      await this.open().resume()
+      this.open()
+      await this.rouse()
       if (!this.ready) await this.load()
       else if (!this.pours.length) void this.more(this.ctx!)
       this.failed = false
@@ -197,11 +207,17 @@ export class JellyAudio {
     this.bus = ctx.createGain()
     this.bus.connect(tame).connect(dc).connect(comp).connect(clip).connect(this.master).connect(ctx.destination)
     // 小さく柔らかい部屋。耳元の近さを残すため、ごく短く、暗く
-    const conv = ctx.createConvolver()
-    conv.buffer = this.roomImpulse(ctx)
+    this.impulse = this.roomImpulse(ctx)
     this.room = ctx.createGain()
     this.room.gain.value = 0.20
-    this.room.connect(conv).connect(this.bus)
+    this.air()
+  }
+  /** 部屋の響きを空にする。響きの途中で時計が止まると、動き出したときに続きが鳴るため、作り直す */
+  private air(): void {
+    this.room.disconnect(); this.echo?.disconnect()
+    this.echo = this.ctx!.createConvolver()
+    this.echo.buffer = this.impulse
+    this.room.connect(this.echo).connect(this.bus)
   }
 
   private roomImpulse(ctx: Ctx): AudioBuffer {
@@ -247,12 +263,42 @@ export class JellyAudio {
   setVolume(v: number): void { this.volume = v; this.applyLevel() }
   setMuted(m: boolean): void { this.muted = m; this.applyLevel() }
 
+  /** 止まっている音の時計を起こす。動き出すまでは少し掛かる */
+  private rouse(): Promise<void> {
+    // 待つ間に何度押されても、待つ時間は延ばさない。延ばすと、その間の音が溜まり続ける
+    if (!this.waking) this.clock = { at: this.now, seen: performance.now(), cut: false }
+    this.waking = true
+    return (this.ctx as AudioContext | null)?.resume() ?? Promise.resolve()
+  }
+  /** 端末の割り込みなど、アプリの外の都合も含めて、時計が止まっているか。書き出し用の文脈は、時刻を呼ぶ側が渡すので当てはまらない */
+  private get stopped(): boolean { return !!this.ctx && !('startRendering' in this.ctx) && this.ctx.state !== 'running' }
+  /**
+   * いま音を作ってよいか。遊びが進んでいるのに時計だけが止まっている間に作ると、動き出した瞬間に全部重なって鳴る。
+   * そのときは溜まった音を捨てて断る。アプリが起こした直後だけは、起きた瞬間に鳴るよう短く待つ。
+   */
+  private live(): boolean {
+    const ctx = this.ctx
+    if (!ctx || !this.ready || this.suspended) return false
+    if ('startRendering' in ctx) return true
+    const t = performance.now()
+    if (ctx.currentTime !== this.clock.at) {
+      this.clock = { at: ctx.currentTime, seen: t, cut: false }
+      // state の表示は、実際に動き出すより遅れることがある
+      if (!this.stopped) this.waking = false
+      return true
+    }
+    if (t - this.clock.seen < AUDIO.wakeWait * 1000 && (this.waking || !this.stopped)) return true
+    this.waking = false
+    if (!this.clock.cut) { this.clock.cut = true; this.cut(true) }
+    return false
+  }
+
   private halting = 0
   /** 短くフェードして止める。鳴っていた音は捨て、復帰時にまとめて鳴らさない */
   pause(): void {
     if (this.suspended) return
     this.suspended = true
-    this.hush()
+    if (this.stopped) this.cut(false); else this.hush()
     this.applyLevel(0.025)
     const live = this.ctx as AudioContext | null
     this.halting = window.setTimeout(() => { this.quiet(); void live?.suspend() }, 140)
@@ -261,7 +307,8 @@ export class JellyAudio {
     if (!this.suspended) return
     this.suspended = false
     window.clearTimeout(this.halting)
-    void (this.ctx as AudioContext | null)?.resume()
+    this.waking = false
+    void this.rouse()
     this.applyLevel(0.04)
     // 画面ではもう消えたのに鳴り始める前だった音は、ここで続ける。消える前のものは、残り時間から予約し直される
     if (this.wave?.shown && !this.wave.set) this.play(this.wave, this.now)
@@ -269,6 +316,7 @@ export class JellyAudio {
   /** 場面を替える。止めた波を次の遊びへ持ち越さない */
   reset(): void { this.quiet(); this.wave = null }
   private quiet(): void {
+    if (this.stopped) { this.cut(false); return }
     for (const v of this.voices.values()) this.close(v, 0.02)
     this.voices.clear()
     if (!this.ctx) return
@@ -277,22 +325,47 @@ export class JellyAudio {
   /** 溶ける音を止める。鳴り始める前なら予約ごと取り消し、鳴り始めていれば短く引いて、鳴らし終えたことにする */
   private hush(): void {
     const now = this.now, w = this.wave
-    for (const l of [...this.pouring]) if (l.from >= now) {
-      l.src.onended = null
-      l.src.stop(); l.gain.disconnect()
-      this.pouring.splice(this.pouring.indexOf(l), 1)
-      if (w?.stat && w.stat.ctxSec === l.from) { w.stat.cut = now; w.set = false }
-    }
+    for (const l of [...this.pouring]) if (l.from >= now) this.recall(l, false)
     this.fade(this.pouring, 0.02, now)
     if (w?.set && w.take! >= 0) this.lastMelt = w.take!
     this.meltFrom = -9
   }
+  /**
+   * 時計が止まっているときの止め方。引く時間を取ると、動き出したときにその分だけ鳴るので、繋ぎごと外す。
+   * late なら、画面でもう消えたのに鳴れなかった波は間に合わなかったものとし、動き出しても鳴らさない。
+   */
+  private cut(late: boolean): void {
+    for (const v of [...this.voices.values(), ...this.leaving]) this.unplug(v)
+    this.voices.clear()
+    for (const l of [...this.pouring]) this.recall(l, late)
+    for (const l of [...this.sticking]) this.pull(this.sticking, l)
+    this.air()
+    // 断ち切った音の揺り戻しが収まるまで出口を閉じ、動き出してから短く開く
+    const g = this.master.gain, now = this.now
+    g.cancelScheduledValues(now); g.setValueAtTime(0, now); g.setTargetAtTime(this.level(), now + 0.06, 0.02)
+    const w = this.wave
+    if (late && w?.shown) w.set = true
+    if (w?.set && w.take! >= 0) this.lastMelt = w.take!
+    this.meltFrom = -9
+  }
+  /** 溶ける音をすぐ外す。鳴り始める前だったなら、取り消した時刻を残し、その波をまだ鳴らしていないことにする */
+  private recall(l: Loose, late: boolean): void {
+    this.pull(this.pouring, l)
+    const w = l.wave
+    if (!w?.stat || l.from < this.now) return
+    w.stat.cut = this.now
+    w.set = late && w.shown
+  }
+  private pull(list: Loose[], l: Loose): void {
+    l.src.onended = null
+    l.src.stop(); l.gain.disconnect()
+    list.splice(list.indexOf(l), 1)
+  }
 
   /** 接触の記録を音にする。at は音声クロックでの「いま」 */
   feed(events: readonly Contact[], at?: number): void {
-    const ctx = this.ctx
-    if (!ctx || !this.ready || this.suspended) return
-    const now = at ?? ctx.currentTime
+    if (!this.live()) return
+    const now = at ?? this.now
     for (const k of events) {
       if (k.phase === 'begin') { if (!this.adopt(k, now)) this.begin(k, now) }
       else {
@@ -316,11 +389,10 @@ export class JellyAudio {
   }
 
   expect(landings: readonly Landing[], lead: number): void {
-    const ctx = this.ctx
-    if (!ctx || !this.ready || this.suspended) return
+    if (!this.live()) return
     for (const l of landings) {
-      const hit = ctx.currentTime + l.inSec
-      this.begin(l.contact, Math.max(ctx.currentTime, hit - lead), hit, l.body)
+      const hit = this.now + l.inSec
+      this.begin(l.contact, Math.max(this.now, hit - lead), hit, l.body)
     }
   }
 
@@ -331,7 +403,7 @@ export class JellyAudio {
       const p = strength(k.approach, k.mass, k.area)
       if (p < v.power * 0.5) return true          // 着地の前後に隣をかすめただけ
       this.voices.delete(v.id)
-      v.id = k.id; v.awaits = undefined; v.point = k.point; v.last = now
+      v.id = k.id; v.awaits = undefined; v.point = k.point; v.last = now; v.struck = k.timeSec
       v.fresh = typeof k.pair[1] === 'number'
       this.voices.set(k.id, v)
       Object.assign(v.stat, { id: k.id, contactSec: k.timeSec, actual: p })
@@ -354,17 +426,18 @@ export class JellyAudio {
     const wall = k.pair[1] === 'wall', floor = k.pair[1] === 'floor'
     let power = strength(k.approach, k.mass, k.area) * (wall ? 0.5 : 1)
     if (power <= 0.012) return
-    // 同じ瞬間の近い接触は、先に鳴っている声に任せる
+    // 同じ瞬間の近い接触は、先に鳴っている声に任せる。音の時計は描画1枚の間止まって見えるので、物理の時刻で比べる
     const full = power, graze: Voice[] = []
     let again = false, strong = 0
     for (const v of this.voices.values()) {
       if (v.closing) continue
-      if (touch - v.born < 0.3 && v.power > 0.1) strong++
+      const gap = k.timeSec - v.struck
+      if (gap < 0.3 && v.power > 0.1) strong++
       const near = Math.hypot(v.point[0] - k.point[0], v.point[1] - k.point[1], v.point[2] - k.point[2])
-      if (touch - v.born < (k.phase === 'begin' ? 0.03 : 0.09) && near < 2.2 && v.power >= power * 0.5) return
-      if (touch - v.born < 0.45 && near < 1.6 && v.power >= full * 0.6) again = true
+      if (gap < (k.phase === 'begin' ? 0.03 : 0.09) && near < 2.2 && v.power >= power * 0.5) return
+      if (gap < 0.45 && near < 1.6 && v.power >= full * 0.6) again = true
       // 着地の直前に隣をかすめた弱い声は、本命の着地へ引き継ぐ
-      else if (touch - v.born < 0.07 && near < 2.2 && v.power < full * 0.5) graze.push(v)
+      else if (gap < 0.07 && near < 2.2 && v.power < full * 0.5) graze.push(v)
     }
     // 揺れて触れ直しただけなら強く鳴らし直さない
     if (again) power *= 0.42
@@ -459,7 +532,7 @@ export class JellyAudio {
     const stat: AudioStat = { id: k.id, contactSec: awaits === undefined ? k.timeSec : undefined, ctxSec: now, power, takes: take, mass }
     if (awaits !== undefined) stat.foretold = k.timeSec
     this.voices.set(k.id, {
-      id: k.id, born: touch, power, f0, last: touch, awaits, stat, body, oscs, squish, squishTone, pan, far, out,
+      id: k.id, born: touch, struck: k.timeSec, power, f0, last: touch, awaits, stat, body, oscs, squish, squishTone, pan, far, out,
       point: k.point, peak: k.compression, prev: k.compression, rebounded: false, dip: 0, swung: false, closing: false,
       fresh: k.phase === 'begin' && !again && !wall && !floor,
     })
@@ -550,7 +623,7 @@ export class JellyAudio {
   private stick(v: Voice, firm: number, now: number): void {
     const level = AUDIO.stickLight + (AUDIO.stick - AUDIO.stickLight) * firm, buf = this.sticks[firm < 0.35 ? 1 : 0]
     if (!v.fresh || !buf || level <= 0 || (now >= this.meltFrom - 0.05 && now < this.meltFrom + 0.5)) return
-    for (const o of this.voices.values()) if (o !== v && !o.closing && Math.abs(o.born - v.born) < 0.12 && (o.power > v.power || o.stat.stick !== undefined)) return
+    for (const o of this.voices.values()) if (o !== v && !o.closing && Math.abs(o.struck - v.struck) < 0.12 && (o.power > v.power || o.stat.stick !== undefined)) return
     const ctx = this.ctx!, src = ctx.createBufferSource(), g = ctx.createGain(), rate = 1 + (this.extra() * 2 - 1) * 0.04
     src.buffer = buf; src.playbackRate.value = rate
     g.gain.setValueAtTime(0, now)
@@ -590,7 +663,14 @@ export class JellyAudio {
     v.out.gain.cancelScheduledValues(t)
     v.out.gain.setTargetAtTime(0, t, sec / 3)
     v.oscs.forEach(o => { try { o.stop(t + sec * 2) } catch { /* 既に停止 */ } })
-    window.setTimeout(() => { try { v.out.disconnect(); v.pan.disconnect() } catch { /* 切断済み */ } }, sec * 2000 + 700)
+    this.leaving.add(v)
+    window.setTimeout(() => this.unplug(v), sec * 2000 + 700)
+  }
+  private unplug(v: Voice): void {
+    if (!v.closing) for (const o of v.oscs) o.stop()
+    v.closing = true
+    this.leaving.delete(v)
+    v.out.disconnect(); v.pan.disconnect()
   }
 
   /**
@@ -598,20 +678,21 @@ export class JellyAudio {
    * 着地音の乱数には触れない。実録が読めていなければ予約せず、画面で消えたときに以前の消去音を鳴らす。
    */
   foresee(key: number, layers: number, at: number): void {
-    if (!this.ctx || !this.ready || this.suspended || !this.pours.length) return
+    if (!this.live() || !this.pours.length) return
     const w = this.waveOf(key, layers)
     // 長く止めた後は、音の時計が起きるまで数十ms掛かる。起きるのを見てから入れると間に合わないので、起きた瞬間に鳴るよう入れておく
-    if (!w.set) this.play(w, this.ctx.state === 'running' ? Math.max(at, this.now) : this.now)
+    if (!w.set) this.play(w, this.stopped ? this.now : Math.max(at, this.now))
   }
 
   /** 画面で層が消えた。予約した音があれば任せ、なければここで鳴らす。1波に一度だけ呼ぶ */
   dissolve(key: number, layers: number, at = 0): void {
     if (!this.ctx || !this.ready || this.suspended) return
-    const w = this.waveOf(key, layers)
+    const live = this.live(), w = this.waveOf(key, layers)
     // 以前の消去音が引いていた乱数の数。着地音の並びを変えないため、鳴らす音や予約の早さによらず、ここで同じだけ進める
     w.seeds = [0, 0, 0, 0].map(() => this.rnd() * 2.2)
     w.shown = true
-    if (!w.set) this.play(w, Math.max(at, this.now))
+    // 時計が止まっている間に消えた波は、もう鳴らさない
+    if (!w.set) { if (live) this.play(w, Math.max(at, this.now)); else w.set = true }
     if (w.take! >= 0) this.lastMelt = w.take!
   }
 
@@ -635,7 +716,7 @@ export class JellyAudio {
     const take = w.take
     this.melts.push((w.stat = { wave: w.key, ctxSec: now, layers, take }))
     if (this.melts.length > 64) this.melts.shift()
-    if (take < 0) { this.breath(layers, now, w.seeds); return }
+    if (take < 0) { this.breath(w, now); return }
     const src = ctx.createBufferSource(), g = ctx.createGain(), send = ctx.createGain(), mid = ctx.createStereoPanner()
     src.buffer = this.pours[take]!
     g.gain.value = AUDIO.melt * AUDIO.meltLayer ** (Math.min(3, layers) - 1)
@@ -644,11 +725,11 @@ export class JellyAudio {
     src.connect(g).connect(mid).connect(this.bus)
     mid.connect(send).connect(this.room)
     src.start(now)
-    this.hold(this.pouring, { src, gain: g, from: now, end: now + src.buffer.duration })
+    this.hold(this.pouring, { src, gain: g, from: now, end: now + src.buffer.duration, wave: w })
   }
 
   /** 実録が読めなかったときの、淡く短い息。落下音を覆わない大きさにとどめる */
-  private breath(layers: number, now: number, seeds: readonly number[]): void {
+  private breath(w: Wave, now: number): void {
     const ctx = this.ctx!
     const f = ctx.createBiquadFilter()
     f.type = 'bandpass'; f.Q.value = 0.8
@@ -657,7 +738,7 @@ export class JellyAudio {
     dark.type = 'lowpass'; dark.frequency.value = 3800; dark.Q.value = 0.5
     const g = ctx.createGain()
     g.gain.setValueAtTime(0, now)
-    g.gain.linearRampToValueAtTime(0.42 + 0.10 * Math.min(3, layers), now + 0.05)
+    g.gain.linearRampToValueAtTime(0.42 + 0.10 * Math.min(3, w.layers), now + 0.05)
     g.gain.setTargetAtTime(0, now + 0.11, 0.045)
     f.connect(dark).connect(g).connect(this.bus)
     g.connect(this.room)
@@ -668,8 +749,8 @@ export class JellyAudio {
       src.playbackRate.setValueAtTime(rate, now)
       src.playbackRate.linearRampToValueAtTime(rate * 1.8, now + 0.2)
       src.connect(f)
-      src.start(now, seeds[i]!); src.stop(now + 0.5)
-      this.hold(this.pouring, { src, gain: g, from: now, end: now + 0.5 })
+      src.start(now, w.seeds[i]!); src.stop(now + 0.5)
+      this.hold(this.pouring, { src, gain: g, from: now, end: now + 0.5, wave: w })
     })
   }
 

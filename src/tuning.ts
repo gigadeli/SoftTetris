@@ -38,7 +38,7 @@ export const PHYS = {
   settleFrom: 0.62,       // 着地後この時刻から静まる
   settleTo: 1.15,
   // --- 配置姿勢への復元(角速度 rad/秒) ---
-  heldPivot: 46, heldRim: 13, heldGravity: 0.42,
+  heldPivot: 46, heldRim: 12.4, heldGravity: 0.42,
   fallNode: 7, fallRigid: 16,
   restRigid0: 13, restRigid1: 24,   // 着地直後 → 静止
   restNode0: 1.5, restNode1: 10,
@@ -68,8 +68,10 @@ export const LOOK = {
   dentRest: 0.055,        // 載っているだけのときの沈み(マス)
   dentMax: 0.26,
   dentWidth: 0.42,        // 足の外へ広がる裾(マス)
-  dentRim: 0.12,          // ふちの盛り上がり(深さに対する割合)
-  dentFlare: 0.55,        // 合わせ目の横への張り出し
+  dentRim: 0.17,          // ふちの盛り上がり(深さに対する割合)
+  dentFloor: 0.6,         // 台座に着いたとき、潰れ1あたりに足元をつぶす深さ(マス)
+  dentFlare: 1.55,         // 足元の裾の、横への張り出し(深さに対する割合)
+  dentCling: 6,           // 広がった裾が、面に粘りながら戻る速さ 1/秒
   dentRate: 55,           // 潰れに追いつく速さ 1/秒
   dentLoose: 5,           // 支えを失った沈みが戻る速さ 1/秒
   ior: 1.35,
@@ -82,28 +84,53 @@ export const LOOK = {
 
 /**
  * 消える層が溶ける動き。時刻は消去の開始からの tick(60 Hz)、長さはマス。
- * 解放は RULES.squeezeTicks。それより後は、物理を持たない残液だけが残る。
+ * 解放は RULES.squeezeTicks。液膜は swap で残液(RESIDUE)に替わり、糸だけが end まで残る。
  */
 export const MELT = {
-  end: 36,                // 残液まで消える
-  level: [[0, 1], [5, 0.95], [15, 0.55], [24, 0.12], [27, 0.05]] as const,   // 液面の高さ。元の厚みを1とする
-  soften: [1, 13] as const,   // 角がほどけ、隣との溝が埋まる
-  sag: [6, 23] as const,      // 縁とすき間で垂れる
-  /** 液膜の残る面積の割合。壁ぎわから退き、糸の根元としずくのまわりが最後まで残る。初めの3%分は、ふちが薄くなるだけ */
-  film: [[17.5, 1], [19.5, 0.97], [22, 0.86], [24, 0.61], [26, 0.25], [27.4, 0]] as const,
-  bulge: 0.10,            // 横へ押し出される最大
+  end: 36,                // 糸が引き戻され、短い演出の描画資源を返す
+  swap: 29,               // 液膜を残液へ渡す。渡す直前には、形も色も残液と同じになっている
+  gather: [12, 15] as const,  // 液が寄り集まり始める、縁が現れ始める
+  level: [[0, 1], [5, 0.94], [12, 0.66], [18, 0.36], [24, 0.15], [27, 0.11]] as const,   // 液面の高さ。元の厚みを1とする
+  soften: [1, 12] as const,   // 角がほどけ、隣との溝が埋まる
+  sag: [5, 21] as const,      // 縁とすき間で垂れる
+  bulge: 0.42,            // 渦に沿って押し流される道のり。色の境目が曲がる
   droop: 0.25,            // 垂れの最大
   mound: 0.07,            // 色ごとの盛り上がり。境目がこの深さだけ浅い谷になる
-  wave: 0.06,             // 液面の起伏
-  lag: 1.8,               // 場所による溶け始めの遅れ tick
+  wave: 0.07,             // 液面の起伏
+  lag: 4.2,               // 場所による溶け始めの遅れ tick
   meniscus: 0.15,         // 糸の根元が液面を引き上げる高さ
+  draw: 34, hurry: 10,     // 液だまりの芯へ引く強さ、解放までに寄り集まりを急がせる倍率
   neck: [[3, 0.27], [9, 0.21], [15, 0.115], [20, 0.05], [24, 0.022]] as const,   // 糸の太さ(半径)
   snap: [24.2, 26.2] as const,   // 糸が切れる時刻。複数あれば順にずらす
   recoil: 4.5,            // 切れた糸が引き戻されるまで tick
-  bead: 0.28,             // しずくの半径
-  beadHeight: 0.42,       // しずくの高さ(半径に対する割合)
-  dense: 3.0,             // 薄くなっても色が残るよう、色を濃く集める上限
-  dropDense: 3.4,         // 糸としずくの色の濃さ
+  drip: 0.125,            // 落ちる雫の半径
+  dense: 7.5,             // 薄くなっても色が残るよう、色を濃く集める上限
+  dropDense: 3.4,         // 糸と雫の色の濃さ
+}
+
+/**
+ * 解放のあとに残る液。表示専用で、盤面・衝突・音には何も返さない。
+ * 時刻は放してからの tick、長さはマス。
+ */
+export const RESIDUE = {
+  life: 360,              // 放してから、最後の一滴が消えるまで(6秒)
+  rim: 0.105,             // 縁の厚み
+  dip: 0.42,              // 広い所の中ほどが、縁より薄い割合
+  swell: 0.05,            // 押し寄せて粒が詰まった所の盛り上がり
+  grain: [0.42, 0.58] as const,  // 粒の半径。ばらつきが輪郭の不揃いを作る
+  gain: 0.42,             // 粒1つの濃さ。小さいほど、いくつか集まって初めて液に見える
+  dense0: 2.4,           // 粒が落ち着く詰まり具合
+  mood: { pull: 5, push: 9, near: 1.2, visc: 9, drag: 9 },   // 寄り合う・押し返す・離れる強さ、粘り、抵抗
+  tighten: 0.9, drift: 0.09,   // 時間とともに寄り集まる割合、ゆっくりした流れの速さ マス/秒
+  wall: 0.13,             // 粒が箱の壁に近づける距離
+  creep: 0.11,            // 塞がったマスの下や、支えの端へはみ出す幅
+  lip: 0.24, groove: 0.075,   // 端で垂れる深さ、塊の間の溝を満たす深さ
+  squeeze: 3.4,           // 載ってきた塊の下から押し出される速さ マス/秒
+  splash: 1.5,            // 着地で外へ押される速さ マス/秒
+  ripple: 0.05,           // 着地で縁へ伝わる波の高さ
+  rippleSpeed: 2.6,       // その速さ マス/秒
+  roll: 0.055,            // 液面のゆっくりしたうねりの傾き
+  fade: 66, last: 24,     // 一つの粒と、最後に残る滴が薄れて消えるまで tick
 }
 
 /** 吸収(線形空間・1マスあたり)と散乱色。名前は果物の色。 */
@@ -122,6 +149,16 @@ export const CAMERA = {
   toyAzimuth: 16,
 }
 
+/** 指とマウス。長さの単位は、断りがなければ CSS px */
+export const POINTER = {
+  slackMouse: 4, slackTouch: 8,   // 動かし始めたとみなすまでの遊び
+  stick: 0.08,                    // マスの境目で、今のマスに留まる幅(マス)
+  tapMs: 450,                     // これより長く押したら、列を選ぶ一押しとはみなさない
+  margin: 0.1,                    // 箱の外でも、箱の中とみなす幅(マス)
+  turnSpan: 260, turnMax: 0.9,    // 視点が指に付いて回る距離と、その角度(rad)
+  turnMin: 48,                    // これだけ払うと、離したときに90°回る
+}
+
 export type QualityName = 'high' | 'medium' | 'low'
 export type Quality = {
   layers: number; scale: number; maxPixels: number; mesh: 'high' | 'low'
@@ -133,16 +170,20 @@ export type Quality = {
   /**
    * 1回の消去での上限。軽い設定では先にこれを減らす。
    * strings は糸、drips は空いた所へ落ちる雫の総数(糸の先に下がる雫も数える)、
-   * loose はそのうち糸と別に落ちてよい数、beads は支えの上に残るしずく。
+   * loose はそのうち糸と別に落ちてよい数。
    */
-  strings: number; drips: number; loose: number; beads: number
+  strings: number; drips: number; loose: number
+  /** 残液の計算格子(1マスの分割数)と、1マスあたりの粒の数。軽い設定でも輪郭と光沢、残る時間は変えない */
+  pool: number; grains: number
+  /** 縁の断面を視線に沿って探す歩数 */
+  seek: number
   /** 溶ける面を細かく割る */
   fineMelt: boolean
 }
 export const QUALITY: Record<QualityName, Quality> = {
-  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 2, loose: 2, beads: 10, fineMelt: true },
-  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 1, loose: 1, beads: 7, fineMelt: false },
-  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 0, beads: 4, fineMelt: false },
+  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 4, loose: 4, pool: 14, seek: 7, grains: 12, fineMelt: true },
+  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 2, loose: 2, pool: 12, seek: 5, grains: 12, fineMelt: false },
+  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 1, pool: 9, seek: 4, grains: 9, fineMelt: true },
 }
 
 export const AUDIO = {
@@ -164,6 +205,7 @@ export const AUDIO = {
   maxLead: 0.16,          // 出力遅延の先回りの上限(秒)
   stepLag: 0.008,         // 表示補間が物理より遅れる分
   leadMargin: 0.005,      // 音が絵を追い越さないための残し
+  wakeWait: 0.2,          // 止めた音の時計を起こしてから、動き出すのを待つ上限(秒)。これより遅れた音は鳴らさず捨てる
   // --- 層が溶ける音と、着地に足す粘り。上の配合とは別に効き、どちらも0にすれば鳴らない ---
   melt: 0.57,             // 溶ける実録音。まとめ役の手前での大きさ
   meltLayer: 1.09,        // 同時に消える層が1つ増えるごとの倍率。3層で止め、+1.5 dBを超えない

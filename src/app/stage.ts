@@ -4,7 +4,7 @@ import { cellKey, type BlobId, type V3 } from '../game/types'
 import { SoftBody, matToQuat } from '../physics/body'
 import { World, type Contact } from '../physics/world'
 import type { Pour } from '../render/melt'
-import type { GuideCell, JellyRenderer } from '../render/renderer'
+import type { GuideCell, GuideMark, JellyRenderer } from '../render/renderer'
 import { MELT, PHYS, RULES } from '../tuning'
 
 const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは重ならない
@@ -12,7 +12,7 @@ const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは�
 /** 盤面の出来事を柔体と表示へ伝える。ルールの結果には一切影響しない。 */
 export class Stage {
   readonly world = new World()
-  /** いま溶けている層。1回の消去につき一つで、放す時刻はルールが、消え終える時刻は刻みの数が決める */
+  /** いま溶けている層。1回の消去につき一つで、放す時刻はルールが、糸まで片付く時刻は刻みの数が決める */
   private melt: Pour | null = null
   private nextGhost = GHOST
   private held: BlobId | null = null
@@ -25,7 +25,7 @@ export class Stage {
 
   reset(): void { this.warm = []; this.world.clear(); this.view.clear(); this.melt = null; this.held = null }
 
-  /** 残液まで片付ける。支えの体も、残っていれば外す */
+  /** 溶ける演出を片付ける。支えの体も、残っていれば外す。残液は描画の側に残り、波ごとの寿命で消える */
   private dry(): void {
     if (!this.melt) return
     this.unprop(this.melt)
@@ -141,7 +141,7 @@ export class Stage {
       case 'refall':
         // 支えを外すのと落とし始めるのは同じ刻み
         if (this.melt) this.unprop(this.melt)
-        view.loosen()
+        view.loosen(e.wave.fragments)
         world.wakeAll()
         for (const f of e.wave.fragments) {
           const b = world.bodies.get(f.id)
@@ -159,6 +159,7 @@ export class Stage {
   step(): Contact[] {
     this.world.step()
     if (this.melt && ++this.melt.steps >= (MELT.end * PHYS.hz) / RULES.tickHz) this.dry()
+    this.view.ooze(this.world.bodies.values())
     const c = this.world.drain()
     this.view.feel(c)
     return c
@@ -178,6 +179,26 @@ export function guideCells(cells: readonly V3[]): GuideCell[] {
     const open = (dx: number, dz: number) => (has.has(cellKey([c[0] + dx, c[1], c[2] + dz])) && !has.has(cellKey([c[0] + dx, c[1] - 1, c[2] + dz])) ? 0 : 1)
     return { pos: c, edges: [open(-1, 0), open(1, 0), open(0, -1), open(0, 1)] }
   })
+}
+
+/**
+ * 指で隠れる着地点を、指の外にも写す。斜めからは奥の2枚の壁に影絵を、真上からは枠の外の四辺に印を置く。
+ * azimuth は視点のある方位
+ */
+export function guideMarks(cells: readonly V3[], azimuth: number, top: boolean): GuideMark[] {
+  const out: GuideMark[] = [], uniq = (f: (c: V3) => readonly number[]) => [...new Map(cells.map(c => [f(c).join(), f(c)])).values()]
+  if (top) {
+    for (const [x] of uniq(c => [c[0]])) for (const z of [-0.24, 4.12]) out.push({ kind: 4, pos: [x! + 0.06, 0.02, z], edges: [0, 0, 0, 0], size: [0.88, 0.12] })
+    for (const [z] of uniq(c => [c[2]])) for (const x of [-0.24, 4.12]) out.push({ kind: 4, pos: [x, 0.02, z! + 0.06], edges: [0, 0, 0, 0], size: [0.12, 0.88] })
+    return out
+  }
+  const wall = (i: 0 | 2, at: number): void => {
+    const q = uniq(c => [c[i], c[1]]), has = new Set(q.map(v => v.join())), open = (u: number, y: number) => (has.has([u, y].join()) ? 0 : 1)
+    for (const [u, y] of q as [number, number][]) out.push({ kind: i ? 3 : 2, pos: i ? [at, y, u] : [u, y, at], edges: [open(u - 1, y), open(u + 1, y), open(u, y - 1), open(u, y + 1)], size: [1, 1] })
+  }
+  wall(0, Math.cos(azimuth) > 0 ? 0.03 : 3.97)
+  wall(2, Math.sin(azimuth) > 0 ? 0.03 : 3.97)
+  return out
 }
 
 /** 視点と着地点の間にある塊 */

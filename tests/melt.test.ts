@@ -1,20 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { fallTicks } from '../src/game/game'
 import type { V3 } from '../src/game/types'
-import type { SoftBody } from '../src/physics/body'
 import { buildSurface } from '../src/physics/shape'
-import { Skin } from '../src/physics/skin'
-import { curve, density, Draft, FILM_END, Melt, type Few, type MeltMesh, type Plan, type Pour } from '../src/render/melt'
-import { LOOK, MELT, QUALITY, RULES, type QualityName } from '../src/tuning'
-import { cases, key, play, type Play } from './scene'
+import { SHORE } from '../src/render/liquid'
+import { curve, density, Draft, drying, FILM_END, settling, type Few, type Melt, type MeltMesh, type Plan, type Pour } from '../src/render/melt'
+import { LOOK, MELT, QUALITY, RESIDUE, RULES } from '../src/tuning'
+import { cases, key, melted as pour, play, type Play } from './scene'
 
 /** 1段目と3段目が同時に消え、間の2段目が残る。1手では作れず、連鎖の途中でだけ起こりうる */
 const between = { id: '間に残る層', layers: [['####', '####', '####', '####'], ['..##', '####', '####', '####'], ['####', '####', '####', '####'], ['....', '.#..', '....', '...#']] }
 const EYE = [0.5, 0.866] as const
-const pour = (p: Pour, quality: QualityName = 'high', ready?: Draft): Melt => new Melt(p, LOOK.faceParams[QUALITY[quality].mesh], QUALITY[quality].fineMelt, EYE, { ...QUALITY[quality] }, (body: SoftBody, parent) => {
-  const surf = buildSurface(body.cells, LOOK.faceParams[QUALITY[quality].mesh], parent)
-  return { surf, skin: new Skin(body, surf, `${quality}/${body.cells.join(';')}/${parent?.join(';')}`) }
-}, ready)
 
 /** 何波目かの消去まで進め、溶ける形と、着地か再落下のときに渡された下ごしらえを返す */
 function wave(of: string | typeof between, n: number): { t: Play; p: Pour; plan: Play['plans'][number] } {
@@ -23,39 +18,59 @@ function wave(of: string | typeof between, n: number): { t: Play; p: Pour; plan:
   return { t, p: t.pours[n - 1]!, plan: t.plans[n - 1]! }
 }
 
-/** 実際に描かれる面積。膜は画面と同じく、ぬれていない側を三角形の途中で切り落とす */
-function area({ pos, wet, index, shown }: MeltMesh, from = 0, to = index.length): number {
+/** その場所がぬれているか。画面と同じく、縁は頂点ではなく濃さの地図で決まる。負なら乾いている */
+const damp = ({ field }: Film['sheet'], t: number, x: number, z: number): number => (settling(t) > 0 ? field.read(field.phi, x, z) - SHORE + drying(t) : 1)
+/** 面積 */
+function area({ pos, index, shown }: MeltMesh, from = 0, to = index.length): number {
   let sum = 0
   if (!shown) return 0
   for (let i = from; i < to; i += 3) {
-    const poly: number[] = []
-    for (let e = 0; e < 3; e++) {
-      const a = index[i + e]!, b = index[i + ((e + 1) % 3)]!, u = wet[a]!, v = wet[b]!
-      if (u >= 0) poly.push(pos[a * 3]!, pos[a * 3 + 1]!, pos[a * 3 + 2]!)
-      if (u >= 0 !== v >= 0) for (let k = 0; k < 3; k++) poly.push(pos[a * 3 + k]! + ((pos[b * 3 + k]! - pos[a * 3 + k]!) * u) / (u - v))
-    }
-    for (let k = 6; k < poly.length; k += 3) {
-      const [x, y, z] = [0, 1, 2].map(q => poly[k - 3 + q]! - poly[q]!) as [number, number, number], [X, Y, Z] = [0, 1, 2].map(q => poly[k + q]! - poly[q]!) as [number, number, number]
-      sum += Math.hypot(y * Z - z * Y, z * X - x * Z, x * Y - y * X) / 2
-    }
+    const at = (e: number, k: number) => pos[index[i + e]! * 3 + k]! - pos[index[i]! * 3 + k]!
+    const [x, y, z, X, Y, Z] = [at(1, 0), at(1, 1), at(1, 2), at(2, 0), at(2, 1), at(2, 2)] as [number, number, number, number, number, number]
+    sum += Math.hypot(y * Z - z * Y, z * X - x * Z, x * Y - y * X) / 2
   }
   return sum
 }
+type Film = Melt['films'][number]
 const RING = 21 * 14, TRIS = 20 * 14 * 6
-/** 糸としずくを一つずつ、描かれている面積と範囲で返す */
-function parts(m: Melt) {
-  return m.films.flatMap(f => [...f.strands.map(strand => ({ strand })), ...f.beads.map(bead => ({ bead })), ...f.drips.map(drip => ({ drip }))].map((what, i) => {
-    const d = f.drops!, v = d.pos.subarray(i * RING * 3, (i + 1) * RING * 3), axis = (k: number) => { let lo = 1e9, hi = -1e9; for (let q = k; q < v.length; q += 3) { lo = Math.min(lo, v[q]!); hi = Math.max(hi, v[q]!) } return [lo, hi] as const }
-    const size = area(d, i * TRIS, (i + 1) * TRIS)
-    return { ...what as { strand?: typeof f.strands[number]; bead?: typeof f.beads[number]; drip?: typeof f.drips[number] }, sheet: f.sheet, size, x: axis(0), y: axis(1), z: axis(2) }
-  }))
+/** 部品の、下から r 番目の輪の中心と半径 */
+function ring(f: Film, part: number, r: number): { x: number; y: number; z: number; r: number } {
+  const { pos } = f.drops!, at = (part * RING + r * 14) * 3, c = [0, 0, 0]
+  for (let q = 0; q < 14; q++) for (let k = 0; k < 3; k++) c[k]! += pos[at + q * 3 + k]! / 14
+  return { x: c[0]!, y: c[1]!, z: c[2]!, r: Math.hypot(pos[at]! - c[0]!, pos[at + 2]! - c[2]!) }
+}
+/** 描かれている膜を真上から見た、その場所の高さ。切り落とした側と、膜のない所は -∞ */
+function filmTop({ sheet, mesh: { pos, index, shown } }: Film, t: number, x: number, z: number): number {
+  let hi = -Infinity
+  if (shown && damp(sheet, t, x, z) > 0) for (let i = 0; i < index.length; i += 3) {
+    const [a, b, c] = [index[i]!, index[i + 1]!, index[i + 2]!], ax = pos[a * 3]! - x, az = pos[a * 3 + 2]! - z, bx = pos[b * 3]! - x, bz = pos[b * 3 + 2]! - z, cx = pos[c * 3]! - x, cz = pos[c * 3 + 2]! - z
+    const u = bx * cz - bz * cx, v = cx * az - cz * ax, w = ax * bz - az * bx, d = u + v + w
+    if (Math.abs(d) < 1e-9 || Math.min(u / d, v / d, w / d) < -1e-6) continue
+    hi = Math.max(hi, (u * pos[a * 3 + 1]! + v * pos[b * 3 + 1]! + w * pos[c * 3 + 1]!) / d)
+  }
+  return hi
+}
+/** 残液の面を真上から見た、その場所の高さ */
+function poolTop({ residue: r }: Play, lv: number, x: number, z: number): number {
+  const m = r.levels[lv]!.mesh
+  let hi = -Infinity
+  if (!m || m.field.read(m.field.phi, x, z) < SHORE) return hi
+  for (let i = 0; i < m.count; i += 3) {
+    const at = (e: number, k: number) => m.pos[m.index[i + e]! * 3 + k]!
+    const ax = at(0, 0) - x, az = at(0, 2) - z, bx = at(1, 0) - x, bz = at(1, 2) - z, cx = at(2, 0) - x, cz = at(2, 2) - z
+    const u = bx * cz - bz * cx, v = cx * az - cz * ax, w = ax * bz - az * bx, d = u + v + w
+    if (Math.abs(d) < 1e-9 || Math.min(u / d, v / d, w / d) < -1e-6) continue
+    hi = Math.max(hi, (u * at(0, 1) + v * at(1, 1) + w * at(2, 1)) / d)
+  }
+  return hi
 }
 
 describe('溶ける形', () => {
   it('厚みは指示の時刻を通り、逆戻りしない', () => {
     const f = curve(MELT.level)
-    for (const [t, h] of [[0, 1], [5, 0.95], [15, 0.55], [24, 0.12]] as const) expect(f(t)).toBeCloseTo(h, 5)
-    expect(f(27)).toBeLessThan(0.06)
+    for (const [t, h] of [[0, 1], [5, 0.94], [18, 0.36], [24, 0.15]] as const) expect(f(t)).toBeCloseTo(h, 5)
+    // 放す瞬間にも、液だまりとして見える厚みが残っている
+    expect(f(RULES.squeezeTicks)).toBeGreaterThan(0.08); expect(f(RULES.squeezeTicks)).toBeLessThan(0.15)
     for (let t = 0; t < 36; t += 0.1) { expect(f(t + 0.1)).toBeLessThanOrEqual(f(t) + 1e-9); expect(density(t + 0.1)).toBeGreaterThanOrEqual(density(t) - 1e-9) }
   })
 
@@ -77,8 +92,7 @@ describe('溶ける形', () => {
         const { sheet: S } = f
         for (const [mesh, film] of [[f.mesh, true], [f.drops, false]] as const) {
           if (!mesh || !mesh.shown) continue
-          for (let v = 0; v < mesh.wet.length; v++) {
-            if (film && mesh.wet[v]! < 0) continue
+          for (let v = 0; v < mesh.pos.length / 3; v++) {
             const x = mesh.pos[v * 3]!, y = mesh.pos[v * 3 + 1]!, z = mesh.pos[v * 3 + 2]!
             if (!film && x === 0 && y === 0 && z === 0) continue       // 隠した部品
             if (!Number.isFinite(x + y + z + mesh.nor[v * 3]! + mesh.nor[v * 3 + 1]! + mesh.nor[v * 3 + 2]!)) throw new Error(`数値が壊れた t=${s / 4}`)
@@ -87,8 +101,8 @@ describe('溶ける形', () => {
             if (film && y < S.y0 - MELT.droop - 0.06) throw new Error(`垂れすぎ t=${s / 4} ${y - S.y0}`)
           }
         }
-        // ふちが薄くなり始める前は、面が飛ばない。1/4 tick で動く距離を見る。その先は面積で見る
-        if (s / 4 < MELT.film[0][0]) for (let k = 0; k < f.mesh.pos.length; k++) if (f.mesh.wet[Math.floor(k / 3)]! > 0) jump = Math.max(jump, Math.abs(f.mesh.pos[k]! - before[n]![k]!))
+        // 残液へ渡すまで、面が飛ばない。1/4 tick で動く距離を見る
+        if (f.mesh.shown) for (let k = 0; k < f.mesh.pos.length; k++) jump = Math.max(jump, Math.abs(f.mesh.pos[k]! - before[n]![k]!))
       }
       before = m.films.map(f => f.mesh.pos.slice())
     }
@@ -108,46 +122,61 @@ describe('溶ける形', () => {
 
   for (const [of, n] of [['rear-corner', 1], ['two-at-once', 1], ['cascade', 1], ['cascade', 2], [between, 1]] as const) for (const quality of ['high', 'low'] as const) {
     const name = typeof of === 'string' ? of : of.id
-    it(`${name} ${n}波目 ${quality}: 膜は少しずつ退いてしずくに引き継がれ、何も残らない`, () => {
+    it(`${name} ${n}波目 ${quality}: 本数の上限を守り、膜は少しずつ液だまりに寄って、糸だけを残して終わる`, () => {
       const { t, p } = wave(of, n), m = pour(p, quality), q = QUALITY[quality]
       expect(t.clears.length).toBe(n)
       if (of === between) expect(m.sheets.map(s => [s.y0, s.y1]).sort()).toEqual([[0, 1], [2, 3]])
-      const total = (k: 'strands' | 'beads' | 'drips' | 'loose') => m.sheets.reduce((s, f) => s + (k === 'loose' ? f.loose : f[k].length), 0)
-      expect(total('strands')).toBeLessThanOrEqual(q.strings); expect(total('beads')).toBeLessThanOrEqual(q.beads)
+      const total = (k: 'strands' | 'drips' | 'loose') => m.sheets.reduce((s, f) => s + (k === 'loose' ? f.loose : f[k].length), 0)
+      expect(total('strands')).toBeLessThanOrEqual(q.strings)
       expect(total('drips')).toBeLessThanOrEqual(q.drips); expect(total('loose')).toBeLessThanOrEqual(q.loose)
-      // 離れた2枚でも、片方だけがしずくを使い切らない
-      for (const s of m.sheets) expect(s.beads.length).toBeGreaterThan(0)
-      const film = () => m.films.reduce((s, f) => s + area(f.mesh), 0)
-      m.update(18)
-      const full = film(), seen = new Map<unknown, number>()
-      let last = full, steep = 0
-      for (let at = 18; at < MELT.end; at += 0.25) {
+      // 地図の上で、ぬれている割合。離れた2枚でも、どちらも液を残す
+      const N = 60, damped = (at: number) => m.sheets.map(s => { let k = 0; for (let i = 0; i < N * N; i++) if (damp(s, at, ((i % N) + 0.5) * 4 / N, (((i / N) | 0) + 0.5) * 4 / N) > 0) k++; return k / (N * N) })
+      let last = m.sheets.map(() => 1), steep = 0
+      const past: number[][] = []
+      for (let at = 12; at < FILM_END; at += 0.25) {
         m.update(at)
-        const now = film(), all = parts(m)
-        // 1 tick で消えるのは膜の2割ほどまで。増えもしない
-        steep = Math.max(steep, (last - now) / full); expect(now).toBeLessThan(last + full * 0.01); last = now
-        for (const b of all) {
-          if (b.size > 1e-4) seen.set(b.strand ?? b.bead ?? b.drip, at)
-          // しずくは生まれてから消えるまで途切れない
-          if (b.bead && at > b.bead.from + 0.5 && at < b.bead.gone - 1.2) expect(b.size, `しずくが見えない t=${at}`).toBeGreaterThan(0.02 * (b.bead.r / MELT.bead) ** 2)
-          if (!b.strand || b.size < 1e-4) continue
-          // 糸の下端は、膜の表・残ったしずく・ぶら下がる雫のどれかにつながっている
-          const { strand: s, sheet: S } = b, o = S.at(s.ix, s.iz), foot = b.y[0]
-          const on = S.wet[o]! > 0 && foot < S.y0 + S.bot[o]! * 0.4 + S.thick[o]! + 1e-3
-          const held = all.some(d => d.size > 1e-4 && (s.hang ? d.drip === s.hang : !!d.bead && d.sheet === S) && d.x[0] - 0.02 < b.x[1] && d.x[1] + 0.02 > b.x[0] && d.z[0] - 0.02 < b.z[1] && d.z[1] + 0.02 > b.z[0] && foot < d.y[1] + 0.03 && b.y[1] > d.y[0])
-          expect(on || held, `糸の下端が浮いた t=${at} ${foot}`).toBe(true)
-          if (at < s.snap - 0.3) expect(b.y[1]).toBeGreaterThanOrEqual(S.y1)
-          else if (at > s.snap + 2) expect(b.y[1]).toBeLessThan(S.y1 - 0.1)
-        }
-        // 膜が退ききっても、支えの上にはしずくが残っている
-        if (at >= FILM_END && at < 31) expect(all.filter(b => b.bead && b.size > 0.01).length).toBeGreaterThan(0)
+        const now = damped(at)
+        now.forEach((v, i) => { steep = Math.max(steep, (past.at(-4)?.[i] ?? 1) - v); expect(v).toBeLessThan(last[i]! + 0.02) })
+        past.push((last = now))
       }
-      expect(steep * 4).toBeLessThan(0.22)
-      expect(last).toBe(0)
-      // 糸・しずく・雫のすべてが一度は現れ、終わりには残らない
-      expect(seen.size).toBe(total('strands') + total('beads') + total('drips'))
-      m.update(MELT.end)
-      for (const b of parts(m)) expect(b.size).toBeLessThan(1e-4)
+      // どの 1 tick の間でも、乾くのは2割まで。渡すときには、不揃いな液だまりが半分ほど残っている
+      expect(steep).toBeLessThan(0.2)
+      for (const v of last) { expect(v).toBeGreaterThan(0.3); expect(v).toBeLessThan(0.9) }
+      // 膜は渡した瞬間に消え、糸の描き終わりには何も残らない
+      m.update(FILM_END); for (const f of m.films) expect(f.mesh.shown).toBe(false)
+      m.update(MELT.end); for (const f of m.films) if (f.drops) expect(area(f.drops)).toBeLessThan(1e-4)
+    })
+
+    it(`${name} ${n}波目 ${quality}: 糸は切れるまで消えず、足は膜にも残液にも埋まったまま`, () => {
+      const t = play(of, quality)
+      t.until(() => t.pours.length === n)
+      const m = t.melts[n - 1]!, w = t.residue.waves.at(-1)!
+      let count = 0
+      const look = (at: number, top: (f: Film, x: number, z: number) => number): void => {
+        for (const f of m.films) for (const [i, s] of f.strands.entries()) {
+          const end = s.snap + MELT.recoil, size = area(f.drops!, i * TRIS, (i + 1) * TRIS), when = `t=${at}`
+          // あるはずの間は、まず見えていることを確かめる。見えない糸を、つながっているとは数えない
+          if (at < 4 || at > end - 1) { if (at >= end) expect(size).toBeLessThan(1e-4); if (size < 1e-4) continue }
+          else { expect(size, `糸が消えた ${when}`).toBeGreaterThan(0.009); count++ }
+          const foot = ring(f, i, 0), tip = ring(f, i, 20)
+          // 下に支えのない糸は、ぶら下がる雫が足になる
+          if (!s.hang) {
+            const gap = foot.y - top(f, foot.x, foot.z)
+            expect(gap, `糸の下端が浮いた ${when}`).toBeLessThan(at < 8 ? 0.17 : 0.06)
+            expect(gap, `糸の下端が潜った ${when}`).toBeGreaterThan(-0.25)
+          }
+          if (at < s.snap - 0.3) expect(tip.y).toBeGreaterThanOrEqual(f.sheet.y1)
+          else if (at > s.snap + 2) expect(tip.y).toBeLessThan(f.sheet.y1 - 0.1)
+        }
+      }
+      for (let at = 0.25; at < FILM_END; at += 0.25) { m.update(at); look(at, (f, x, z) => Math.max(...m.films.filter(q => q.sheet === f.sheet).map(q => filmTop(q, at, x, z)))) }
+      // 膜が替わったあとは、実際の残液の面で確かめる
+      while (w.t < MELT.end) {
+        t.tick()
+        if (w.t <= FILM_END) continue
+        for (const u of [0.5, 1]) { t.residue.shape(u); const at = w.t - 0.5 + u / 2; m.update(at); look(at, (f, x, z) => Math.max(...Array.from({ length: f.sheet.y0 + 1 }, (_, lv) => poolTop(t, lv, x, z)))) }
+      }
+      expect(count).toBeGreaterThanOrEqual(m.sheets.reduce((k, f) => k + f.strands.length, 0) * 80)
     })
 
     it(`${name} ${n}波目 ${quality}: 先に下ごしらえしても、その場で作るのと同じ形になる`, () => {
@@ -157,7 +186,7 @@ describe('溶ける形', () => {
       const a = pour(p, quality, ready), b = pour(p, quality)
       expect(a.sheets).toBe(ready.sheets)       // 鍵が合い、作り置きが使われた
       let far = 0
-      for (const at of [0, 6, 14, 20, 23, 25, 26.5, 29, 33]) {
+      for (const at of [0, 6, 14, 20, 23, 25, 26.5, 28.9, 29, 33]) {
         a.update(at); b.update(at)
         for (const [i, f] of a.films.entries()) for (const [u, v] of [[f.mesh, b.films[i]!.mesh], [f.drops, b.films[i]!.drops]] as const) {
           expect(u?.shown).toBe(v?.shown)
@@ -169,12 +198,12 @@ describe('溶ける形', () => {
   }
 
   // 消える中段の真上に塊が残り、その真下が空いた列。糸の先には雫がぶら下がる
-  const ring = (y: number, holes: readonly string[]): V3[] => Array.from({ length: 16 }, (_, i): V3 => [i % 4, y, i >> 2]).filter(c => !holes.includes(`${c[0]},${c[2]}`))
+  const slab = (y: number, holes: readonly string[]): V3[] => Array.from({ length: 16 }, (_, i): V3 => [i % 4, y, i >> 2]).filter(c => !holes.includes(`${c[0]},${c[2]}`))
   const HOLES = ['3,3', '0,3', '3,0', '0,0'], solo = (y: number, at: readonly string[]) => at.map(h => { const [x, z] = h.split(',').map(Number) as [number, number]; return { cells: [[x, y, z]] as V3[] } })
   const plans: Record<string, Plan> = {
-    'すべて空洞の上': { gone: [{ cells: ring(1, []), color: 0 }], left: [{ cells: ring(0, HOLES) }, ...solo(2, HOLES)] },
-    '支えのある列もある': { gone: [{ cells: ring(1, []), color: 0 }], left: [{ cells: ring(0, HOLES) }, ...solo(2, [...HOLES, '1,1', '2,2'])] },
-    '離れた2枚': { gone: [{ cells: ring(1, []), color: 0 }, { cells: ring(3, []), color: 1 }], left: [{ cells: ring(0, HOLES) }, ...solo(2, HOLES), ...solo(4, HOLES)] },
+    'すべて空洞の上': { gone: [{ cells: slab(1, []), color: 0 }], left: [{ cells: slab(0, HOLES) }, ...solo(2, HOLES)] },
+    '支えのある列もある': { gone: [{ cells: slab(1, []), color: 0 }], left: [{ cells: slab(0, HOLES) }, ...solo(2, [...HOLES, '1,1', '2,2'])] },
+    '離れた2枚': { gone: [{ cells: slab(1, []), color: 0 }, { cells: slab(3, []), color: 1 }], left: [{ cells: slab(0, HOLES) }, ...solo(2, HOLES), ...solo(4, HOLES)] },
   }
   for (const [name, plan] of Object.entries(plans)) for (const quality of ['high', 'medium', 'low'] as const) it(`${name} ${quality}: 糸の先の雫も合わせて、上限を超えない`, () => {
     const q: Few = QUALITY[quality], d = new Draft(plan, LOOK.faceParams[QUALITY[quality].mesh], QUALITY[quality].fineMelt, EYE, { ...q })
@@ -200,7 +229,7 @@ describe('溶ける形', () => {
       const n = f.drops!.pos.subarray(0, 21 * 14 * 3), o = S.at(s.ix, s.iz)
       let lo = 9, hi = -9
       for (let v = 1; v < n.length; v += 3) { lo = Math.min(lo, n[v]!); hi = Math.max(hi, n[v]!) }
-      return [lo, hi, S.y0 + S.bot[o]! * 0.4 + S.thick[o]!]
+      return [lo, hi, S.y0 + S.top[o]!]
     }
     for (const at of [6, 12, 18, 23]) { const [lo, hi, film] = span(at); expect(hi).toBeGreaterThanOrEqual(S.y1); expect(lo).toBeLessThan(film) }
     const [lo, hi] = span(s.snap + 2)
@@ -240,8 +269,8 @@ describe('溶けている間の支えと再落下', () => {
     expect(Math.max(...hits.map(h => h.at)) - Math.min(...hits.map(h => h.at))).toBeLessThanOrEqual(2)
   })
 
-  it('刻みを進めなければ溶けるのも止まり、36 tick で片付く', () => {
-    const t = play('rear-corner'); t.until(() => t.pours.length > 0)
+  it('刻みを進めなければ溶けるのも止まり、短い演出は 36 tick で片付く。残液はそのあとも残る', () => {
+    const t = play('rear-corner', 'high'); t.until(() => t.pours.length > 0)
     const p = t.pours[0]!, m = pour(p)
     for (let i = 0; i < 10; i++) t.tick()
     const s = p.steps
@@ -251,6 +280,12 @@ describe('溶けている間の支えと再落下', () => {
     const n = t.calls.filter(c => c === 'dry').length
     t.until(() => t.calls.filter(c => c === 'dry').length > n)
     expect(t.g.tickCount - t.clears[0]!).toBe(MELT.end - 1)
+    // 支えと膜は返し終え、描く残液だけがある。それも放してから約6秒で終わる
+    expect(t.s.world.bodies.size).toBe(t.g.board.blobs.size)
+    expect(m.films.every(f => (m.update(MELT.end), !f.mesh.shown))).toBe(true)
+    expect(t.residue.shape(1)).toEqual([0])
+    t.until(() => !t.residue.busy, 500)
+    expect(t.g.tickCount - t.refalls[0]!).toBeGreaterThan(RESIDUE.life - 30); expect(t.g.tickCount - t.refalls[0]!).toBeLessThanOrEqual(RESIDUE.life + 3)
   })
 
   for (const c of cases) it(`${c.id}: 溶ける回数と残りの盤面が基準どおり`, () => {

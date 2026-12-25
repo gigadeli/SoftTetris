@@ -85,42 +85,166 @@ async function moveSilent() {
   ok('もういちどで空から始まる', await p.evaluate(() => window.toron.game.board.blobs.size === 0 && window.toron.stage.world.bodies.size === 1))
 }
 
+/** 通常の入口は一つ。単発の遊びへ進むものも、その空き場所も残らない */
+async function entry() {
+  for (const [name, opt] of [['PC', { viewport: { width: 1280, height: 720 } }], ['スマホ縦', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }], ['スマホ横', { viewport: { width: 740, height: 360 }, isMobile: true, hasTouch: true }], ['狭い画面', { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true }]]) {
+    const p = await open(opt)
+    const at = await p.evaluate(() => {
+      const seen = [...document.querySelectorAll('button,a,input,select,[tabindex]')].filter(e => e.checkVisibility({ visibilityProperty: true, opacityProperty: true })), b = document.getElementById('play').getBoundingClientRect()
+      return { seen: seen.map(e => e.id || e.textContent), lab: !!document.querySelector('#toy,#toybar,#lab'), inside: b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth, wide: document.documentElement.scrollWidth <= innerWidth }
+    })
+    ok(`${name}: 開始画面の操作は「はじめる」だけ`, at.seen.join() === 'play' && !at.lab && at.inside && at.wide, JSON.stringify(at))
+    await p.keyboard.press('Tab'); await p.keyboard.press('Tab'); await p.keyboard.press('Tab')
+    ok('  フォーカスもほかへ移らない', await p.evaluate(() => ['play', 'BODY', ''].includes(document.activeElement.id || document.activeElement.tagName)))
+    await (opt.hasTouch ? p.tap('#play') : p.click('#play')); await hold(p)
+    ok('  押すと、すぐ本編が始まる', await p.evaluate(() => window.toron.screen === 'game' && !document.querySelector('.sheet.open')))
+    if (process.argv[2]) await p.screenshot({ path: `${process.argv[2]}${name}.png` })
+    await p.context().close()
+  }
+}
+
+/** マスの上面の中心が、画面のどこに見えるか(CSS px)。y を省くと、その列のいちばん上 */
+const spot = (p, x, z, y) => p.evaluate(([x, z, y]) => {
+  const t = window.toron, v = t.view.rig.cam.position.clone().set(x + .5, y ?? t.game.board.heights()[z][x], z + .5).project(t.view.rig.cam)
+  return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]
+}, [x, z, y])
+const cellsNow = p => p.evaluate(() => { const g = window.toron.game; return g.target()?.cells.map(c => c.join()) ?? null })
+const turned = p => p.evaluate(() => { const r = window.toron.view.rig; return [r.turn, r.top] })
+/** 視点の動きが止まるまで待つ */
+const still = p => p.evaluate(async () => { const c = window.toron.view.rig.cam; let a = ''; for (let n = 0; n < 6;) { await new Promise(r => requestAnimationFrame(r)); const b = c.matrixWorld.elements.map(v => v.toFixed(3)).join(); n = a === b ? n + 1 : 0; a = b } })
+
+/** マウスの左ボタンだけ、または指1本だけで、すべての操作を通す。hand はその手の動かし方 */
+async function hands(p, name, hand) {
+  await hold(p); await still(p)
+  // 四隅へ。4方位と真上で、持ち替えながらでも届く
+  const missed = []; let grabs = 0
+  for (const top of [false, true]) {
+    if (top) { await hand.tap('[data-do=top]'); await still(p) }
+    for (let turn = 0; turn < 4; turn++) {
+      for (const [x, z] of [[0, 0], [3, 3], [3, 0], [0, 3]]) {
+        let there = false
+        for (let k = 0; k < 4 && !there; k++) {
+          // 箱の真ん中の床から、行きたい向きへ引く。ピースの上から始めなくてよい
+          const now = await p.evaluate(() => { const q = window.toron.game.target().cells; return [Math.max(...q.map(c => c[0])), Math.min(...q.map(c => c[0])), Math.max(...q.map(c => c[2])), Math.min(...q.map(c => c[2]))] })
+          const dx = x ? 3 - now[0] : -now[1], dz = z ? 3 - now[2] : -now[3], y = 0
+          const a = await spot(p, 1.5, 1.5, y), b = await spot(p, 1.5 + dx, 1.5 + dz, y)
+          await hand.drag(a, b); grabs++
+          there = (await cellsNow(p)).map(c => c.split(',')).reduce((n, v) => n | (+v[0] === x ? 1 : 0) | (+v[2] === z ? 2 : 0), 0) === 3   // 両方の壁に付いた
+        }
+        if (!there) missed.push(`${top ? '真上' : '斜め'}${turn} ${x},${z}`)
+      }
+      await hand.tap('[data-do=right]'); await still(p)
+    }
+  }
+  await hand.tap('[data-do=top]'); await still(p)
+  ok(`${name}: 斜め4方向と真上の全部で、四隅に届く`, !missed.length, missed.join(' ') || `${grabs}回のドラッグ`)
+  ok(`${name}: ここまで一度も落ちない`, await p.evaluate(() => window.toron.game.drops === 0 && window.toron.game.board.blobs.size === 0))
+  // 列を選ぶ一押し
+  await p.evaluate(() => window.toron.game.hold('bar', 0, { x: 2, z: 0 })); await p.waitForTimeout(200)
+  const at = await spot(p, 0, 3, 0); await hand.point(at); await p.waitForTimeout(80)
+  const picked = await cellsNow(p)
+  ok(`${name}: 空いた床の一押しで、その列へ狙いが移る`, picked.some(c => c === '0,0,3'), picked.join(' '))
+  // 3軸の回転。予告と、確定する向きが一致する
+  await p.evaluate(() => { const g = window.toron.game; g.hold('elbow', 0, { x: 1, z: 1 }) })
+  for (const k of ['spin', 'tilt', 'roll']) {
+    const a = await p.evaluate(() => window.toron.game.piece.mat.join())
+    await hand.tap(`[data-do=${k}]`)
+    ok(`  ${k} が1回だけ効く`, await p.evaluate(([k, a]) => { const t = window.toron, g = t.game, b = g.piece.mat.join(); if (a === b) return false; g.piece.mat = a.split(',').map(Number); t.act(k); return g.piece.mat.join() === b }, [k, a]))
+  }
+  // 視点。箱の外を払う
+  const v0 = await turned(p), W = await p.evaluate(() => innerWidth), low = hand.out
+  await hand.drag([30, low], [140, low]); const v1 = await turned(p)
+  await hand.drag([W - 30, low], [W - 140, low]); const v2 = await turned(p)
+  ok(`${name}: 箱の外を払うと、払った向きに90°回って戻せる`, v1[0] !== v0[0] && v2[0] === v0[0], JSON.stringify([v0, v1, v2])); await still(p)
+  // 落とす、そっと。ドラッグの直後でも取りこぼさない
+  const want = []
+  for (const [i, k] of ['drop', 'gentle', 'drop'].entries()) {
+    await hold(p)
+    const a = await spot(p, 1.5, 1.5, 0), b = await spot(p, 1.5 + (i % 2 ? 1 : -1), 1.5, 0)
+    await hand.drag(a, b); const goal = await cellsNow(p), n = await p.evaluate(() => [window.toron.game.drops, window.toron.game.piece.id])
+    await hand.tap(`[data-do=${k}]`)
+    const r = await p.waitForFunction(([n, id]) => { const g = window.toron.game, b = g.board.blobs.get(id); return b && g.drops === n + 1 && b.cells.map(c => c.join()) }, n, { timeout: 5000 }).then(h => h.jsonValue(), () => null)
+    want.push(!!r && r.slice().sort().join(' ') === goal.slice().sort().join(' '))
+  }
+  ok(`${name}: ドラッグ直後の「落とす」「そっと」が、予告した所に一手だけ決まる`, want.every(Boolean), want.join())
+  // 高い山を越えて引く
+  await p.evaluate(() => {
+    const t = window.toron, g = t.game
+    if (g.piece) { t.stage.world.remove(g.piece.id); t.view.drop(g.piece.id); g.piece = null }
+    t.startGame(3)
+    for (let y = 0; y < 5; y++) { const b = g.board && t.game.board.add([[1, y, 1], [2, y, 1]], y % 6); t.stage.place(b.id, b.cells, b.color) }
+  })
+  await hold(p); await still(p); await p.evaluate(() => window.toron.game.hold('bar', 0, { x: 1, z: 3 })); await p.waitForTimeout(300)
+  const a = await spot(p, 1.5, 3, 0), b = await spot(p, 1.5, 0, 0), path = []
+  await hand.drag(a, b, async () => path.push(await p.evaluate(() => window.toron.game.piece.z)))
+  ok(`${name}: 高い山を越えて引いても、1列ずつ進み、跳ねない`, path.at(-1) === 0 && path.every((z, i) => !i || (path[i - 1] - z <= 1 && path[i - 1] >= z)), path.join())
+}
+
+/** マウスの左ボタンだけ */
+async function mouse() {
+  const p = await open({ viewport: { width: 1000, height: 720 } })
+  await p.click('#play')
+  const hand = {
+    out: 560, tap: q => p.click(q),
+    point: ([x, y]) => p.mouse.click(x, y),
+    drag: async ([x0, y0], [x1, y1], each) => { await p.mouse.move(x0, y0); await p.mouse.down(); for (let i = 1; i <= 8; i++) { await p.mouse.move(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8); await each?.() } await p.mouse.up() },
+  }
+  await hold(p); ok('最初の案内が出る', await p.evaluate(() => document.getElementById('say').classList.contains('on')))
+  await hands(p, 'マウスだけ', hand)
+  ok('案内は操作の後に消え、次からは出ない', await p.evaluate(() => window.toron.saved.hinted === true && !document.getElementById('say').classList.contains('on')))
+  // カーソル
+  const cur = () => p.evaluate(() => document.getElementById('view').style.cursor), c = await spot(p, 1.5, 3, 0)
+  await p.mouse.move(...c); await p.waitForTimeout(60); const over = await cur(); await p.mouse.down(); await p.waitForTimeout(40); const held = await cur(); await p.mouse.up()
+  await p.mouse.move(60, 560); await p.waitForTimeout(60)
+  ok('つかめる所、つかんでいる間、回せる所をカーソルで示す', over === 'grab' && held === 'grabbing' && await cur() === 'ew-resize', [over, held, await cur()].join())
+  // 画面の外へ引いて離しても落ちない。止めると、つかみかけは解ける
+  const n = await p.evaluate(() => window.toron.game.drops)
+  await p.mouse.move(...c); await p.mouse.down(); await p.mouse.move(-40, -30, { steps: 4 }); await p.mouse.up(); await p.waitForTimeout(80)
+  await p.mouse.move(...c); await p.mouse.down(); await p.mouse.move(c[0] + 20, c[1], { steps: 2 }); await p.keyboard.press('Escape')
+  const off = await p.evaluate(() => window.toron.grip.mode === null && window.toron.view.rig.drag === 0); await p.keyboard.press('Escape')
+  const x = await p.evaluate(() => window.toron.game.piece.x); await p.mouse.move(c[0] - 200, c[1], { steps: 4 })
+  ok('画面の外で離しても落ちず、止めるとつかみかけが解けて、再開後も動かない', off && await p.evaluate(([x, n]) => window.toron.game.piece.x === x && window.toron.game.drops === n, [x, n]))
+  await p.mouse.up()
+}
+
+/** 指1本だけ。端末の触れ方を模した入力で、実機ではない */
 async function touch() {
   const p = await open({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
   await p.tap('#play'); await hold(p); await p.waitForTimeout(500)
-  const small = await p.evaluate(() => [...document.querySelectorAll('button')].filter(b => b.offsetParent && (b.offsetWidth < 44 || b.offsetHeight < 44)).map(b => b.id || b.dataset.do || b.textContent))
-  ok('ボタンは44px以上', small.length === 0, small.join())
-  ok('横にはみ出さない', await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#dock button')].every(b => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight })))
-  const cdp = await p.context().newCDPSession(p)
-  const drag = async (x0, y0, x1, y1) => {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0 }] })
-    for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + (x1 - x0) * i / 8, y: y0 + (y1 - y0) * i / 8 }] }); await p.waitForTimeout(16) }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  const small = await p.evaluate(() => [...document.querySelectorAll('button')].filter(b => b.offsetParent && b.checkVisibility({ visibilityProperty: true }) && (b.offsetWidth < 48 || b.offsetHeight < 48)).map(b => `${b.id || b.dataset.do || b.textContent} ${b.offsetWidth}×${b.offsetHeight}`))
+  ok('ボタンは48px以上', small.length === 0, small.join())
+  ok('「落とす」がいちばん大きく、「そっと」が隣にある', await p.evaluate(() => { const r = k => document.querySelector(`[data-do=${k}]`).getBoundingClientRect(), d = r('drop'), g = r('gentle'); return d.height >= 56 && g.height >= 56 && Math.abs(d.top - g.top) < 2 && [...document.querySelectorAll('#dock button')].every(b => b.dataset.do === 'drop' || b.offsetWidth * b.offsetHeight < d.width * d.height) }))
+  const fits = () => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#dock button')].every(b => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight }))
+  ok('横にはみ出さない', await fits())
+  const cdp = await p.context().newCDPSession(p), send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+  const drag = async ([x0, y0], [x1, y1], each, end = 'touchEnd') => {
+    await send('touchStart', [{ x: x0, y: y0 }])
+    for (let i = 1; i <= 8; i++) { await send('touchMove', [{ x: x0 + (x1 - x0) * i / 8, y: y0 + (y1 - y0) * i / 8 }]); await p.waitForTimeout(8); await each?.() }
+    await send(end, [])
   }
-  const s = await screenOf(p), sx = (s[0] + 1) / 2 * 390, sy = (s[1] + 1) / 2 * 844
-  const a = await p.evaluate(() => [window.toron.game.piece.x, window.toron.game.piece.z, window.toron.view.rig.turn])
-  await drag(sx, sy, sx - 90, sy)
-  const b = await p.evaluate(() => [window.toron.game.piece.x, window.toron.game.piece.z, window.toron.view.rig.turn])
-  ok('箱の上のドラッグでピースだけ動く', (a[0] !== b[0] || a[1] !== b[1]) && a[2] === b[2], JSON.stringify([a, b]))
-  await drag(60, 640, 190, 640)
-  const c = await p.evaluate(() => [window.toron.game.piece.x, window.toron.game.piece.z, window.toron.view.rig.turn])
-  ok('台座のスワイプで視点だけ回る', c[2] !== b[2] && c[0] === b[0] && c[1] === b[1], JSON.stringify(c))
-  const tapAt = await p.evaluate(() => [window.toron.game.phase, window.toron.game.tickCount])
-  await p.tap('[data-do=drop]')
-  const fell = await p.waitForFunction(() => window.toron.game.board.blobs.size === 1, null, { timeout: 4000 }).then(() => true, () => false)
-  ok('落とすボタン', fell, JSON.stringify([tapAt, await p.evaluate(() => { const g = window.toron.game; return [g.phase, g.tickCount, g.drops, Math.round(window.toron.frameTimes.reduce((a, b) => Math.max(a, b), 0))] })]))
-  // 片方の指を箱に置いたまま、もう片方で押す
-  await hold(p); await p.waitForTimeout(300)
-  const n = await p.evaluate(() => window.toron.game.drops), box = await p.locator('[data-do=drop]').boundingBox()
+  const at = p => p.evaluate(() => { const t = window.toron, g = t.game; return [g.piece?.x, g.piece?.z, t.view.rig.turn, g.drops] })
+  await hands(p, '指1本だけ', { tap: q => p.tap(q), point: ([x, y]) => p.touchscreen.tap(x, y), drag, out: 640 })
+  // 片方の指を箱に置いたまま、もう片方で押す。残した指は、次のピースを動かさない
+  await p.evaluate(() => window.toron.startGame(4)); await hold(p); await still(p); await p.waitForTimeout(200)
+  const box = await p.locator('[data-do=drop]').boundingBox(), c = await spot(p, 1.5, 2, 0)
   await p.evaluate(() => { window.seen = []; for (const t of ['pointerdown', 'pointerup', 'click', 'pointercancel']) addEventListener(t, e => window.seen.push(t + ':' + (e.target.closest?.('[data-do]')?.dataset.do ?? e.target.id)), true) })
-  const f1 = { x: 60, y: 640, id: 1 }, f2 = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 2 }
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f1] })
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f2] })
-  await p.waitForTimeout(60)
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [f2] })
+  const f1 = { x: c[0], y: c[1], id: 1 }, f2 = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 2 }
+  await send('touchStart', [f1]); await send('touchStart', [f2]); await p.waitForTimeout(60); await send('touchEnd', [f2])
   await p.waitForTimeout(200)
-  ok('指を残したままでも押せて、二重に落ちない', await p.evaluate(() => window.toron.game.drops) === n + 1, (await p.evaluate(() => window.seen)).join(' '))
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  ok('指を残したままでも押せて、一手だけ落ちる', (await at(p))[3] === 1, (await p.evaluate(() => window.seen)).join(' '))
+  await hold(p); const a = await at(p)
+  for (let i = 1; i <= 6; i++) { await send('touchMove', [{ ...f1, x: f1.x + i * 22 }]); await p.waitForTimeout(16) }
+  const b = await at(p); await send('touchEnd', []); await p.waitForTimeout(80)
+  ok('残した指で、次のピースは動かず落ちもしない', JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(await at(p)) === JSON.stringify(a), JSON.stringify([a, b]))
+  // 端末に取り上げられた指。仮に回した角度も戻る
+  await drag([60, 640], [190, 640], null, 'touchCancel'); await p.waitForTimeout(60)
+  const d = await at(p)
+  ok('取り消された指は、視点もピースも動かさない', JSON.stringify(d) === JSON.stringify(a) && await p.evaluate(() => window.toron.view.rig.drag === 0 && window.toron.grip.mode === null))
+  // 画面を回す
+  await send('touchStart', [f1]); await send('touchMove', [{ ...f1, x: f1.x + 16 }])
+  await p.setViewportSize({ width: 844, height: 390 }); await p.waitForTimeout(250)
+  ok('画面を回すと、触れかけの状態が解け、横でも全部のボタンが収まる', await p.evaluate(() => window.toron.grip.mode === null) && await fits())
+  await send('touchEnd', [])
   if (process.argv[2]) await p.screenshot({ path: process.argv[2] + 'touch.png' })
 }
 
@@ -197,6 +321,22 @@ const clearing = async (p, id) => p.evaluate(async c => {
   await new Promise(r => setTimeout(r, 700))
   g.release(false)
 }, cases.drops.find(c => c.id === id))
+/** 中の段に空洞があり、その上下の離れた二層が同時に消える盤面。ひと続きのピースでは作れないので、最後の一組を直に埋める */
+const split = p => p.evaluate(() => {
+  // 描画の間隔によらず同じ刻みから始まるよう、組み立てから着地までを一息に済ませる
+  const t = window.toron; t.startGame(3); t.half = t.acc = 0
+  const g = t.game, st = t.stage
+  if (g.piece) { st.world.remove(g.piece.id); t.view.drop(g.piece.id); g.piece = null }
+  g.drain()
+  const put = (cells, color) => { const b = g.board.add(cells, color); st.place(b.id, b.cells, b.color); return b }
+  const L = [['####', '####', '####', '..##'], ['..##', '#..#', '####', '####'], ['####', '####', '####', '####'], ['....', '.#..', '....', '...#']]
+  let k = 0
+  L.forEach((rows, y) => rows.forEach((row, z) => { for (let x = 0; x < 4; x++) if (row[x] === '#') put(row[x + 1] === '#' ? [[x, y, z], [++x, y, z]] : [[x, y, z]], k++ % 6) }))
+  st.handle({ type: 'land', blob: put([[0, 0, 3], [1, 0, 3]], 1) }, g)
+  g.enter('impact', 9)
+})
+/** 残液が全部消えるまで。早回しは時計ごと進むので、寿命の刻みは変わらない */
+const drained = (p, speed = 4) => p.evaluate(async v => { const t = window.toron; t.speed = v; while (t.view.residue.busy) await new Promise(r => setTimeout(r, 20)); t.speed = 1; await new Promise(r => setTimeout(r, 120)) }, speed)
 const melting = (p, from, to) => p.waitForFunction(([a, b]) => { const m = window.toron.stage.melt; return m && m.steps >= a && m.steps < b }, [from, to], { timeout: 9000, polling: 4 })
 const settledAt = p => p.waitForFunction(() => { const t = window.toron; return ['hold', 'over'].includes(t.game.phase) && !t.stage.melt }, null, { timeout: 9000 })
 const board = p => p.evaluate(() => { const g = window.toron.game; return JSON.stringify([g.board.cells().map(c => c.join()).sort(), g.cleared, g.bestChain]) })
@@ -217,7 +357,7 @@ async function melt() {
   // 途中でやり直す
   await clearing(p, 'cascade'); await melting(p, 10, 50)
   await p.evaluate(() => window.toron.startGame(5)); await p.waitForTimeout(400)
-  ok('途中のやり直しで、溶けた形も音も残らない', await p.evaluate(() => { const t = window.toron; return !t.stage.melt && t.view.flows.length === 0 && t.audio.pouring.length === 0 && t.stage.world.bodies.size === (t.game.piece ? 1 : 0) }))
+  ok('途中のやり直しで、溶けた形も残液も音も残らない', await p.evaluate(() => { const t = window.toron; return !t.stage.melt && t.view.flows.length === 0 && !t.view.residue.busy && t.view.pools.size === 0 && t.audio.pouring.length === 0 && t.stage.world.bodies.size === (t.game.piece ? 1 : 0) }))
   // 音の先回り。申告遅延によらず予約させ、消去の刻みとの差を見る
   const lead = await p.evaluate(() => {
     const t = window.toron, a = t.audio; a.leadSec = () => 0.05; a.melts.length = 0
@@ -229,76 +369,164 @@ async function melt() {
   const early = await p.evaluate(() => { const a = window.toron.audio; delete a.leadSec; delete window.toron.stage.handle; return a.melts.map((m, i) => Math.round((window.shown[i] - m.ctxSec) * 1000)) })
   ok('溶ける音も着地音と同じ分だけ先に予約し、二重に鳴らない', early.length === 2 && early.every(d => d > 20 && d < 80), `先回り50msに対し ${early.join()}ms (${lead})`)
   // 繰り返し
-  const count = () => p.evaluate(() => { const v = window.toron.view, a = window.toron.audio; return { 形: v.gl.info.memory.geometries, 画: v.gl.info.memory.textures, 番号: v.freeSlots.length, 流れ: v.flows.length, 音: a.pouring.length + a.sticking.length } })
+  const count = () => p.evaluate(() => { const v = window.toron.view, a = window.toron.audio; return { 形: v.gl.info.memory.geometries, 画: v.gl.info.memory.textures, 番号: v.freeSlots.length, 流れ: v.flows.length + v.pools.size + v.residue.count, 音: a.pouring.length + a.sticking.length } })
   const n = []
-  for (let i = 0; i < 6; i++) { await clearing(p, 'cascade'); await settledAt(p); await p.waitForTimeout(300); n.push(await count()) }
-  ok('繰り返しても、形・画像・音の部品が増えない', n.slice(2).every(q => JSON.stringify(q) === JSON.stringify(n[1])) && n.every(q => q.流れ === 0 && q.音 === 0), JSON.stringify([n[1], n[5]]))
+  for (let i = 0; i < 6; i++) { await clearing(p, 'cascade'); await settledAt(p); await drained(p); n.push(await count()) }
+  ok('最後の液が消えるまでを繰り返しても、形・画像・音の部品が増えない', n.slice(2).every(q => JSON.stringify(q) === JSON.stringify(n[1])) && n.every(q => q.流れ === 0 && q.音 === 0), JSON.stringify([n[1], n[5]]))
   ok('繰り返しても同じ盤面', (await board(p)) === want.cascade)
 }
 
-/** 消去の音を先に予約した前後で止めて再開しても、1波に1回だけ鳴る。音源の start と、実際に出た音で確かめる */
+/**
+ * 溶ける音と粘りが実際に出した音を、出口ごとに測る。記録は window.rec に入る。
+ * peak は通しての最大、late は window.watching の間の最大、seen はその間に測った回数。
+ */
+const spy = async p => {
+  await p.waitForFunction(() => window.toron.audio.ready && (window.legacy || window.toron.audio.pours.length))
+  await p.evaluate(() => {
+    const t = window.toron, a = t.audio, hold = a.hold.bind(a), handle = t.stage.handle.bind(t.stage)
+    const meter = node => { const tap = a.ctx.createAnalyser(), x = new Float32Array(tap.fftSize = 256); node.connect(tap); return () => { tap.getFloatTimeDomainData(x); return x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) } }
+    const all = meter(a.master)
+    window.clean = () => Object.assign(window, { rec: [], shown: [], seen: [], watching: false, out: 0 }); window.clean()
+    a.hold = (l, s) => { hold(l, s); window.rec.push({ melt: l === a.pouring, wave: a.wave?.key, take: a.pours.indexOf(s.src.buffer), at: s.from, read: meter(s.gain), peak: 0, late: 0, seen: 0 }); window.onhold?.() }
+    t.stage.handle = (e, g) => { handle(e, g); if (e.type === 'clear') { window.shown.push(a.now); window.seen.push(performance.now()); window.onclear?.() } }
+    setInterval(() => {
+      for (const r of window.rec) { const v = r.read(); r.peak = Math.max(r.peak, v); if (window.watching) { r.late = Math.max(r.late, v); r.seen++ } }
+      if (window.watching) window.out = Math.max(window.out, all())
+    }, 4)
+  })
+}
+const HEARD = 0.01, SILENT = 1e-4
+
+/** 消去の音を先に予約した前後で止めて再開しても、1波に1回だけ鳴る。予約の記録ではなく、実際に出た音で確かめる */
 async function pauses() {
   const run = async list => {
     const p = await open({ viewport: { width: 700, height: 500 } })
-    await p.keyboard.press('Shift')
+    await p.keyboard.press('Shift'); await spy(p)
     await p.evaluate(() => {
-      const t = window.toron, a = t.audio, P = AudioBufferSourceNode.prototype, start = P.start, hold = a.hold.bind(a), handle = t.stage.handle.bind(t.stage)
+      const t = window.toron, a = t.audio, melts = () => window.rec.filter(r => r.melt)
       a.leadSec = () => 0.05
-      window.rec = []; window.plan = null
       const stop = () => { const q = window.plan; window.plan = null; setTimeout(() => {
-        q.from = window.rec.length; q.phase = t.game.phase; q.now = a.now; t.setPaused(true)
+        Object.assign(q, { from: window.rec.length, due: melts().at(-1).at, now: a.now, gone: window.shown.length }); t.setPaused(true)
         setTimeout(() => {
-          q.back = a.now; t.setPaused(false); q.watch = true
-          // 長く止めると音の時計も眠る。起きて進み始めた時刻を実測する
-          const id = setInterval(() => { if (a.now > q.back) { clearInterval(id); q.run = performance.now() } }, 1)
+          q.back = a.now; t.setPaused(false)
+          // 長く止めると音の時計も眠る。起きて進み始めた時刻を実測し、前の音が引ききるはずの60 ms後から聞き耳を立てる
+          const id = setInterval(() => { if (!q.run && a.now > q.back) q.run = performance.now(); if (a.now > q.back + 0.06) { clearInterval(id); window.watching = true } }, 1)
         }, q.ms)
       }, 0) }
-      P.start = function (w = 0, ...r) { const k = a.pours.indexOf(this.buffer); if (k >= 0) window.rec.push({ take: k, at: w, loud: 0 }); return start.call(this, w, ...r) }
-      a.hold = (l, s) => {
-        hold(l, s)
-        if (l !== a.pouring) return
-        const r = window.rec.at(-1), tap = a.ctx.createAnalyser(), x = new Float32Array(2048); tap.fftSize = 2048; s.gain.connect(tap)
-        r.id = setInterval(() => { if (!window.watching) return; tap.getFloatTimeDomainData(x); r.loud = Math.max(r.loud, x.reduce((m, v) => Math.max(m, Math.abs(v)), 0)) }, 5)
+      window.onhold = () => {
         const q = window.plan
-        if (q && window.rec.length === q.wave && q.when === '直前') stop()
-        if (q && window.rec.length === q.wave && q.when === '直後') { const id = setInterval(() => { if (a.now > r.at) { clearInterval(id); stop() } }, 1) }
+        if (!q || melts().length !== q.wave || !window.rec.at(-1).melt) return
+        if (q.when === '直前') stop()
+        if (q.when === '直後') { const at = window.rec.at(-1).at, id = setInterval(() => { if (a.now > at) { clearInterval(id); stop() } }, 1) }
       }
-      window.shown = []; window.seen = []
-      t.stage.handle = (e, g) => { handle(e, g); if (e.type !== 'clear') return; window.shown.push(a.now); window.seen.push(performance.now()); const q = window.plan; if (q && window.shown.length === q.wave && q.when === '消えた直後') stop() }
+      window.onclear = () => { const q = window.plan; if (q && window.shown.length === q.wave && q.when === '消えた直後') stop() }
     })
     const out = []
-    for (const [id, wave, when, ms] of list) {
-      await p.evaluate(q => { clearTimeout(window.w); window.watching = false; for (const r of window.rec) clearInterval(r.id); window.rec = []; window.shown = []; window.seen = []; window.toron.audio.melts.length = 0; window.plan = window.last = q
-        // 停止の前に鳴っていた音源は、再開から60 ms後には何も出していないはず
-        window.w = setInterval(() => { const a = window.toron.audio; if (q.watch && a.now > q.back + 0.06) { clearInterval(window.w); window.watching = true; window.old = window.rec.slice(0, q.from) } }, 2) }, { wave, when, ms })
+    for (const [id, wave, when, ms] of list) for (let turn = 1; turn <= 3; turn++) {
+      await p.evaluate(q => { window.clean(); window.toron.audio.melts.length = 0; window.plan = window.last = q }, { wave, when, ms })
       await clearing(p, id); await settledAt(p)
-      out.push(await p.evaluate(([id, when, ms]) => { const a = window.toron.audio, q = window.last, on = a.melts.filter(m => m.cut === undefined); return { id, when, ms, phase: q.phase, takes: a.melts.map(m => m.take + (m.cut === undefined ? '' : '取消')), waves: on.length, distinct: new Set(on.map(m => m.wave)).size, old: Math.max(0, ...(window.old ?? []).map(r => r.loud)), lead: on.map((m, i) => Math.round((window.shown[i] - m.ctxSec) * 1000)), left: a.pouring.length, room: Math.round(window.seen[q.wave - 1] - q.run), wave: q.wave } }, [id, when, ms]))
+      const r = await p.evaluate(() => { const a = window.toron.audio, q = window.last; window.watching = false; return { ...q, rec: window.rec.map(({ read, ...r }) => r), cuts: a.melts.filter(m => m.cut !== undefined).length, logged: a.melts.length, shown: window.shown, room: Math.round(window.seen[q.wave - 1] - q.run), left: a.pouring.length } })
+      // 狙った瞬間に止められたか。負荷で外れたら、その回は数えずやり直す
+      const aimed = r.back !== undefined && r.gone === (when === '消えた直後' ? wave : wave - 1) && (when === '直前' ? r.now < r.due : r.now > r.due)
+      if (aimed || turn === 3) { out.push({ id, wave, when, ms, aimed, ...r }); break }
     }
     await p.context().close(); return out
   }
   const all = [], ways = ['直前', '直後', '消えた直後']
   for (const ms of [60, 250]) for (const when of ways) { all.push(['rear-corner', 1, when, ms]); all.push(['cascade', 2, when, ms]) }
-  // 入れ直した音は、残り時間から決めた 50 ms 前か、間に合わなければ時計が起きた瞬間に鳴る。時計は約10 ms刻みで進む。
-  // 止めていた時間を足し込めば 100 ms を超える
-  const inTime = r => { const d = r.lead[r.wave - 1]; return d < 100 && d >= Math.min(50, r.room) - 12 }
   const rows = (await Promise.all([0, 1, 2].map(k => run(all.filter((_, i) => i % 3 === k))))).flat()
   for (const r of rows) {
-    const n = r.id === 'cascade' ? 2 : 1, early = r.when !== '消えた直後' ? 'impact' : 'squeeze'
-    ok(`${r.id} 鳴り始める${r.when}に${r.ms} ms停止: 1波に1回だけ鳴り、前の音は残らない`.replace('鳴り始める消えた', '消えた'), r.phase === early && r.waves === n && r.distinct === n && r.old < 1e-4 && r.left === 0 && (r.when !== '直前' || inTime(r)), `素材 ${r.takes.join()} 前の音 ${r.old.toFixed(5)} 先回り ${r.lead.join()}ms${r.when === '直前' ? ` 時計が起きてから消えるまで ${r.room}ms` : ''}`)
+    const n = r.id === 'cascade' ? 2 : 1, again = r.when === '直前' ? 1 : 0, melts = r.rec.filter(q => q.melt), old = r.rec.slice(0, r.from), oldMelt = old.filter(q => q.melt), hit = oldMelt.at(-1), next = r.rec.slice(r.from).filter(q => q.melt)
+    // 止めた波のほかと、入れ直した波は、確かに聞こえる。鳴り始めてすぐ止めた音には、大きさを求めない
+    const must = melts.filter(q => q !== hit), waves = new Set(melts.map(q => q.wave))
+    const checks = {
+      狙った瞬間に止めた: r.aimed,
+      音源の数: melts.length === n + again && r.logged === n + again && waves.size === n,
+      取り消しの数: r.cuts === again,
+      入れ直しは同じ素材: !again || (next[0]?.wave === hit.wave && next[0]?.take === hit.take && hit.peak === 0),
+      聞こえるはずの音が出た: must.length === n - 1 + again && must.every(q => q.peak > HEARD),
+      前の音は無音: old.length > 0 && old.every(q => q.seen >= 20 && q.late < SILENT),
+      残りなし: r.left === 0,
+    }
+    // 入れ直した音は、残り時間から決めた 50 ms 前か、間に合わなければ時計が起きた瞬間に鳴る。時計は約10 ms刻みで進む。
+    // 止めていた時間を足し込めば 100 ms を超える
+    if (again) { const d = (r.shown[r.wave - 1] - (next[0]?.at ?? 9)) * 1000; r.lead = Math.round(d); checks.間に合う = d < 100 && d >= Math.min(50, r.room) - 12 }
+    const failed = Object.keys(checks).filter(k => !checks[k])
+    ok(`${r.id} ${r.when === '消えた直後' ? r.when : `鳴り始める${r.when}`}に${r.ms} ms停止: 1波に1回だけ鳴り、前の音は残らない`, !failed.length, `${failed.length ? `外れた条件「${failed.join('、')}」 ` : ''}出た音 ${melts.map(q => q.peak.toFixed(3)).join()} 再開後の前の音 ${Math.max(0, ...old.map(q => q.late)).toFixed(5)}(${Math.min(...old.map(q => q.seen))}回測定)${again ? ` 先回り ${r.lead}ms 時計が起きてから消えるまで ${r.room}ms` : ''}`)
   }
 }
+
+/** 遊びは進んだまま、外の都合で音の時計だけが止まる。その間に過ぎた波は、時計が戻っても鳴らさない */
+async function interrupted() {
+  const run = async list => {
+    for (const { lead, legacy, act } of list) {
+      const x = await browser.newContext({ viewport: { width: 700, height: 500 } }), p = await x.newPage()
+      p.on('pageerror', e => ok('例外なし', false, e.message))
+      if (legacy) await p.route(/melt-\d|peel-detail/, r => /[?&]url/.test(r.request().url()) ? r.continue() : r.abort())
+      await p.addInitScript(v => { window.legacy = v }, legacy)
+      await p.goto('http://localhost:5178/'); await p.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 })
+      for (let i = 0; i < (legacy ? 6 : 1); i++) { await p.keyboard.press('Shift'); await p.waitForTimeout(120) }
+      await spy(p)
+      await p.evaluate(([lead, legacy]) => {
+        const t = window.toron, a = t.audio, ctx = a.ctx, resume = ctx.resume.bind(ctx)
+        a.leadSec = () => lead
+        // 止まっている間は、アプリが頼んでも起きない
+        const stop = () => { if (window.froze !== undefined) return; window.froze = -1; setTimeout(async () => { ctx.resume = () => new Promise(() => {}); await ctx.suspend(); window.froze = a.now }, 0) }
+        window.wake = async () => { ctx.resume = resume; await resume() }
+        if (lead && !legacy) window.onhold = () => { if (window.rec.at(-1).melt) stop() }
+        else { const id = setInterval(() => { if (t.game.phase === 'impact') { clearInterval(id); stop() } }, 1) }
+      }, [lead, legacy])
+      await clearing(p, 'cascade')
+      if (act) {
+        await p.waitForFunction(() => window.shown.length === 1)
+        if (act === '止め直す') { await p.evaluate(() => window.toron.setPaused(true)); await p.waitForTimeout(220); await p.evaluate(() => window.toron.setPaused(false)) }
+        else await clearing(p, 'cascade')
+      }
+      await settledAt(p)
+      const r = await p.evaluate(async () => {
+        const a = window.toron.audio, wait = ms => new Promise(r => setTimeout(r, ms)), froze = window.froze, still = a.now === froze, waves = window.shown.length, before = a.stats.length
+        // 測る窓(約5 ms)に止まる前の音が残らないだけ待ち、動き出してすぐから聞く
+        await window.wake(); while (a.now < froze + 0.006) await wait(1)
+        window.watching = true; await wait(450); window.watching = false
+        const old = window.rec.map(({ read, ...r }) => r), out = window.out, left = a.pouring.length + a.sticking.length + a.voices.size
+        window.clean(); window.onhold = null
+        return { still, waves, old, out, left, before }
+      })
+      await clearing(p, 'rear-corner'); await settledAt(p)
+      const q = await p.evaluate(n => ({ fresh: window.rec.filter(r => r.melt).map(({ read, ...r }) => r), landed: window.toron.audio.stats.slice(n).filter(s => s.power > 0.15).length }), r.before)
+      const checks = {
+        時計だけが止まっていた: r.still && r.waves === (act === 'やり直す' ? 3 : 2),
+        過ぎた波は無音: r.old.every(v => v.late < SILENT), 出口も静か: r.out < 0.001, 残りなし: r.left === 0,
+        次の波は1回鳴る: q.fresh.length === (legacy ? 4 : 1) && new Set(q.fresh.map(v => v.wave)).size === 1 && q.fresh.every(v => v.peak > HEARD), 着地も鳴る: q.landed > 0,
+      }
+      const failed = Object.keys(checks).filter(k => !checks[k])
+      ok(`音の時計だけが止まる(${legacy ? '以前の消去音' : '実録'}、先読み${lead * 1000} ms${act ? `、途中で${act}` : ''}): 戻っても過ぎた音は鳴らない`, !failed.length, `${failed.length ? `外れた条件「${failed.join('、')}」 ` : ''}過ぎた音源 ${r.old.length}個の最大 ${Math.max(0, ...r.old.map(v => v.late)).toFixed(4)} 出口 ${r.out.toFixed(4)} 次の波 ${q.fresh.map(v => v.peak.toFixed(3)).join()}`)
+      await x.close()
+    }
+  }
+  const all = [{ lead: 0 }, { lead: 0.05 }, { lead: 0, legacy: true }, { lead: 0.05, legacy: true }, { lead: 0.05, act: '止め直す' }, { lead: 0.05, act: 'やり直す' }, { lead: 0, legacy: true, act: '止め直す' }, { lead: 0, legacy: true, act: 'やり直す' }]
+  await Promise.all([0, 1, 2].map(k => run(all.filter((_, i) => i % 3 === k).map(q => ({ legacy: false, ...q })))))
+}
+
+/** いま表示している形の指紋。くぼみ、膜、糸、塊の頂点と、溶ける形の時刻 */
+const looking = p => p.evaluate(() => {
+  const t = window.toron, v = t.view
+  const mix = a => a.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)
+  window.liquid = () => { const r = v.residue; return [r.stamp, r.waves.map(w => w.t), r.swarm.n, mix(r.swarm.x.subarray(0, r.swarm.n)), r.drops.map(d => d.y), [...v.pools].map(([y, q]) => [y, q.data.count, mix(q.data.pos.subarray(0, q.data.verts * 3))])] }
+  window.look = () => JSON.stringify([window.liquid(), t.stage.melt?.steps, v.flows.map(f => f.melt.tick), v.dents.count, [...v.dents.a.slice(0, v.dents.count * 4)], [...v.dents.b.slice(0, v.dents.count * 4)], v.flows.map(f => f.parts.map(p => [p.fade, p.data.pos.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)])), [...v.views.values()].map(w => [w.fade, w.press, w.morph, w.pos.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)])])
+})
 
 /** 溶けている途中で止めたら、くぼみ・膜・糸・塊の見た目もそのまま保つ */
 async function frozen() {
   const p = await open({ viewport: { width: 700, height: 500 } })
-  await p.keyboard.press('Shift')
+  await p.keyboard.press('Shift'); await looking(p)
   for (const at of [52, 56]) {
     await clearing(p, 'cascade')
     const r = await p.evaluate(async at => {
       const t = window.toron, v = t.view, step = t.stage.step.bind(t.stage), wait = ms => new Promise(r => setTimeout(r, ms)), frame = () => new Promise(r => requestAnimationFrame(r))
       await new Promise(done => { t.stage.step = () => { const c = step(); if (t.stage.melt?.steps === at) { delete t.stage.step; t.setPaused(true); done() } return c } })
       await frame(); await frame()
-      const look = () => JSON.stringify([t.stage.melt.steps, v.dents.count, [...v.dents.a.slice(0, v.dents.count * 4)], [...v.dents.b.slice(0, v.dents.count * 4)], v.flows.map(f => f.parts.map(p => [p.fade, p.data.pos.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)])), [...v.views.values()].map(w => [w.fade, w.press, w.morph, w.pos.reduce((h, x) => (h * 31 + x * 1e4) % 1e9, 7)])])
+      const look = window.look
       const a = look(), n = v.dents.count; await wait(500); const b = look(), steps = t.stage.melt.steps
       t.setPaused(false); while (t.stage.melt?.steps >= at) await wait(4)
       return { same: a === b, n, steps, after: v.dents.count }
@@ -309,25 +537,133 @@ async function frozen() {
   ok('再開後はくぼみも戻り、最後まで進む', await p.evaluate(() => window.toron.view.dents.count === 0 && window.toron.game.cleared === 2), await board(p))
 }
 
+/** 一時停止中にフォーカスが戻っても、隠れて戻っても、表示は動かない。再開しても時刻が逆戻りしない */
+async function refocus() {
+  const p = await open({ viewport: { width: 700, height: 500 } })
+  await p.keyboard.press('Shift'); await looking(p)
+  for (const how of ['フォーカスが外れて戻る', '隠れて戻る', '何もしない']) {
+    await clearing(p, 'rear-corner')
+    const r = await p.evaluate(async how => {
+      const t = window.toron, wait = ms => new Promise(r => setTimeout(r, ms)), frame = t.frame.bind(t), H = 1 / 120, tick = () => t.view.flows[0]?.melt.tick
+      let hidden = false
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+      // 補間の途中で止める。描いた直後に止めるので、そのときの画がそのまま残るはず
+      const rate = await new Promise(done => { t.frame = n => { frame(n); if (t.stage.melt?.steps > 30 && t.acc > H * 0.5) { delete t.frame; t.setPaused(true); done(t.acc / H) } } })
+      const at = tick(), a = window.look()
+      if (how === 'フォーカスが外れて戻る') { dispatchEvent(new Event('blur')); await wait(60); dispatchEvent(new Event('focus')) }
+      if (how === '隠れて戻る') { hidden = true; document.dispatchEvent(new Event('visibilitychange')); await wait(60); hidden = false; document.dispatchEvent(new Event('visibilitychange')) }
+      await wait(90)
+      const b = window.look(), paused = t.paused, seen = [at, tick()]
+      await new Promise(done => { t.frame = n => { frame(n); if (tick() === undefined || seen.length > 14) { delete t.frame; done() } else seen.push(tick()) }; t.setPaused(false) })
+      delete document.hidden
+      return { rate: +rate.toFixed(2), paused, same: a === b, back: Math.min(...seen.slice(1).map((v, i) => v - seen[i])), moved: seen.at(-1) - at }
+    }, how)
+    await settledAt(p)
+    ok(`溶けている途中で止めて${how}: 形は同じで、再開しても巻き戻らない`, r.rate >= 0.5 && r.paused && r.same && r.back >= 0 && r.moved > 0.5, JSON.stringify(r))
+  }
+}
+
+/** 解放のあと約6秒の残液。膜の終わりとは別に確かめる */
+async function residue() {
+  const watch = p => p.evaluate(() => {
+    // 消去・解放・着地・供給の時刻を、物理の時計で残す
+    const t = window.toron, h = t.stage.handle.bind(t.stage); window.log = []
+    t.stage.handle = (e, g) => { window.log.push([e.type, t.stage.world.time]); h(e, g) }
+    window.since = type => t.stage.world.time - window.log.findLast(e => e[0] === type)[1]
+    window.wetness = () => { const r = t.view.residue; let a = 0; for (const [y] of t.view.pools) { const f = r.levels[y].mesh.field; for (let i = 0; i < 1024; i++) a += f.read(f.phi, (i % 32 + .5) / 8, ((i >> 5) + .5) / 8) > .5 ? 1 / 64 : 0 } return +a.toFixed(2) }
+  })
+  const after = (p, type, sec) => p.waitForFunction(([k, s]) => window.log.some(e => e[0] === k) && window.since(k) >= s, [type, sec], { timeout: 20000, polling: 8 })
+  const life = async () => {
+    const p = await open({ viewport: { width: 800, height: 600 } }); await p.keyboard.press('Shift'); await looking(p); await watch(p)
+    await clearing(p, 'rear-corner'); await after(p, 'clear', 0.6)
+    const film = await p.evaluate(() => { const t = window.toron, v = t.view; return { 膜: v.flows.length, 溶け: !!t.stage.melt, 支え: [...t.stage.world.bodies.values()].filter(b => !['rest', 'held', 'fall'].includes(b.mode)).length, 残液: v.residue.count, 面: v.pools.size } })
+    ok('消去から600 msで膜と仮の支えは終わり、残液だけがある', film.膜 === 0 && !film.溶け && film.支え === 0 && film.残液 > 20 && film.面 > 0, JSON.stringify(film))
+    const seen = []
+    for (const s of [1, 3, 5]) { await after(p, 'refall', s); seen.push(await p.evaluate(() => [window.wetness(), JSON.stringify(window.liquid())])) }
+    ok('解放の1・3・5秒後に見えていて、形が変わり、減っていく', seen[0][0] > seen[1][0] && seen[1][0] > seen[2][0] && seen[2][0] > 0.3 && new Set(seen.map(q => q[1])).size === 3, `見える面積(マス²) ${seen.map(q => q[0]).join(' → ')}`)
+    const gone = await p.evaluate(async () => { const t = window.toron; while (t.view.residue.busy) await new Promise(r => requestAnimationFrame(r)); return window.since('refall') })
+    ok('約6秒で消える', gone > 5.7 && gone < 6.2, `${gone.toFixed(2)}秒`)
+    const wait = await p.evaluate(() => { const a = window.log.findLast(e => e[0] === 'refall')[1]; return window.log.findLast(e => e[0] === 'spawn')[1] - a })
+    ok('残液を待たずに、次のピースが出る', wait < 1.2, `解放から${wait.toFixed(2)}秒`)
+    ok('音は最初の1回だけ', await p.evaluate(() => window.toron.audio.melts.length) === 1)
+  }
+  const next = async () => {
+    const p = await open({ viewport: { width: 800, height: 600 } }); await p.keyboard.press('Shift'); await looking(p); await watch(p)
+    // 2波目と次の一手が先に来ても、前の液は続く
+    await clearing(p, 'cascade'); await p.waitForFunction(() => window.log.filter(e => e[0] === 'clear').length === 2, null, { timeout: 9000, polling: 4 })
+    const a = await p.evaluate(() => { const r = window.toron.view.residue; return [r.waves.map(w => w.id), r.swarm.n] })
+    ok('2波目が消え始めても、1波目の液が残っている', a[0].length === 2 && a[1] > 20, JSON.stringify(a))
+    await hold(p)
+    const n = await p.evaluate(() => window.toron.view.residue.count)
+    await p.keyboard.press('ArrowLeft'); await p.keyboard.press('q'); await p.keyboard.press('Space')
+    await p.waitForFunction(() => window.toron.game.board.blobs.size === 1, null, { timeout: 5000 }); await p.waitForTimeout(250)
+    const b = await p.evaluate(() => { const r = window.toron.view.residue; return [r.count, window.wetness(), window.toron.view.pools.size] })
+    ok('残液の上で次のピースを動かして落とせ、液は消えずに押し出される', n > 20 && b[0] > n * 0.6 && b[1] > 1, JSON.stringify([n, b]))
+    // 止めると寿命も形も止まる
+    await p.keyboard.press('Escape'); await p.waitForTimeout(120)
+    const c = await p.evaluate(() => window.look()); await p.waitForTimeout(700); const d = await p.evaluate(() => window.look())
+    await p.keyboard.press('Escape'); await p.waitForTimeout(200)
+    ok('止めている間は、残液の形も残り時間も変わらない', c === d && await p.evaluate(c => window.look() !== c, c))
+    // 隠して戻す
+    const e = await p.evaluate(async () => {
+      const t = window.toron, wait = ms => new Promise(r => setTimeout(r, ms)); let hidden = true
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange'))
+      await wait(60); const a = t.view.residue.age; await wait(900); const b = t.view.residue.age
+      hidden = false; document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; if (t.paused) t.setPaused(false); await wait(100)
+      return [a, b, t.view.residue.age]
+    })
+    ok('隠れている間も進まず、戻っても飛ばない', e[0] === e[1] && e[2] > e[1] && e[2] - e[1] < 40, JSON.stringify(e))
+    // 捨てる
+    await p.evaluate(() => window.toron.startGame(5)); await p.waitForTimeout(80)
+    const f = await p.evaluate(() => { const v = window.toron.view; return [v.residue.busy, v.residue.count, v.pools.size] })
+    await clearing(p, 'rear-corner'); await settledAt(p); const g = await p.evaluate(() => window.toron.view.residue.busy)
+    await p.keyboard.press('Escape'); await p.click('#home'); await p.waitForTimeout(80)
+    const h = await p.evaluate(() => { const v = window.toron.view; return [v.residue.busy, v.residue.count, v.pools.size] })
+    ok('やり直しと、最初の画面へ戻った直後に、残液が残らない', g && [f, h].every(q => !q[0] && !q[1] && !q[2]), JSON.stringify([f, h]))
+  }
+  await Promise.all([life(), next()])
+}
+
 /** 描画が30 fpsでも、同じ盤面・同じ溶け方・同じ接触になる */
 async function half() {
   const run = async fps => {
     const x = await browser.newContext({ viewport: { width: 700, height: 500 } }), p = await x.newPage()
     p.on('pageerror', e => ok('例外なし', false, e.message))
     await p.addInitScript(fps => {
+      // 自動画質は遅い側だけを軽くするので、同じ画質に固定して間隔だけを比べる
+      localStorage.setItem('toron.v1', JSON.stringify({ quality: 'high' }))
       // 画面の更新が何Hzでも、指定の間隔より早い描画は次へ見送る
       const raf = window.requestAnimationFrame.bind(window); let next = 0, open = -1
       window.requestAnimationFrame = f => { const go = t => { if (t !== open) { if (t < next - 1) return raf(go); next = Math.max(next, t - 1000 / fps) + 1000 / fps; open = t } f(t) }; return raf(go) }
     }, fps)
     await p.goto('http://localhost:5178/'); await p.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 })
     await p.keyboard.press('Shift')
-    await p.evaluate(() => { const t = window.toron, h = t.stage.handle.bind(t.stage); window.marks = []; t.stage.handle = (e, g) => { if (['release', 'clear', 'refall'].includes(e.type)) window.marks.push(e.type + (t.game.tickCount - (window.t0 ??= t.game.tickCount))); h(e, g) } })
-    await clearing(p, 'cascade'); await settledAt(p)
-    const r = { board: await board(p), marks: await p.evaluate(() => window.marks.join()), melts: await p.evaluate(() => window.toron.audio.melts.length), gap: await p.evaluate(() => { const f = [...window.toron.frameTimes].sort((a, b) => a - b); return f[f.length >> 1] }) }
-    await x.close(); return r
+    await p.evaluate(() => {
+      const t = window.toron, h = t.stage.handle.bind(t.stage), r = t.view.residue, tick = r.tick.bind(r)
+      window.fresh = () => { window.marks = []; window.wetAt = []; window.t0 = undefined }
+      t.stage.handle = (e, g) => { if (e.type === 'release' || e.type === 'land') window.t0 ??= t.game.tickCount; if (['release', 'land', 'clear', 'refall'].includes(e.type)) window.marks.push(e.type + (t.game.tickCount - window.t0) + (e.wave ? `[${e.wave.layers}]` : '')); h(e, g) }
+      // 残液の粒の数と重心を、決まった刻みで残す。粒の計算は、同じ60 fpsどうしでも最後の1桁がまれに揺れて
+      // 粒の並びへ広がるので、並びではなく全体で比べる。描く回数に左右されないことは residue.test.ts が厳密に見る
+      r.tick = b => { tick(b); const w = r.waves[0], q = r.swarm; if (w && r.half && w.t % 60 === 0) window.wetAt.push([w.t, q.n, ...[q.x, q.z].map(a => a.subarray(0, q.n).reduce((h, x) => h + x, 0) / q.n)]) }
+    })
+    const out = {}
+    for (const id of ['rear-corner', 'bridge', 'two-at-once', 'cascade', '離れた二層']) {
+      await p.evaluate(() => { window.fresh(); window.toron.audio.melts.length = window.toron.audio.stats.length = 0 })
+      if (id === '離れた二層') await split(p); else await clearing(p, id)
+      await p.waitForFunction(() => window.marks.length, null, { timeout: 9000 }); await settledAt(p)
+      const hits = await p.evaluate(() => window.toron.audio.stats.filter(s => s.power > .15).length)
+      const gap = await p.evaluate(() => { const f = window.toron.frameTimes.slice(-60).sort((a, b) => a - b); return f[f.length >> 1] })
+      await drained(p)
+      out[id] = { board: await board(p), marks: await p.evaluate(() => window.marks.join()), wet: await p.evaluate(() => window.wetAt), melts: await p.evaluate(() => window.toron.audio.melts.length), hits, gap }
+    }
+    await x.close(); return out
   }
-  const [a, b] = await Promise.all([run(60), run(30)])
-  ok('30 fpsと60 fpsで、盤面・溶ける時刻・音の回数が同じ', a.board === b.board && a.marks === b.marks && a.melts === 2 && b.melts === 2 && Math.abs(a.gap - 16.7) < 3 && Math.abs(b.gap - 33.3) < 4, `間隔 ${a.gap.toFixed(0)}/${b.gap.toFixed(0)}ms ${b.marks}`)
+  const [a, b] = await Promise.all([run(60), run(30)]), waves = { 'rear-corner': 1, bridge: 0, 'two-at-once': 1, cascade: 2, 離れた二層: 1 }
+  for (const id in waves) {
+    const { gap: ga, wet: wa, ...p } = a[id], { gap: gb, wet: wb, ...q } = b[id]
+    const alike = wa.length === wb.length && wa.every(([t, n, x, z], i) => t === wb[i][0] && Math.abs(n - wb[i][1]) <= 2 && Math.hypot(x - wb[i][2], z - wb[i][3]) < 0.1)
+    ok(`30/60 fps ${id}: 消えるセル・解放の刻み・連鎖・得点・音の回数・残液の動きが同じ`, JSON.stringify(p) === JSON.stringify(q) && p.melts === waves[id] && alike && wa.length > 0 === waves[id] > 0 && Math.abs(ga - 16.7) < 3 && Math.abs(gb - 33.3) < 4, `間隔 ${ga.toFixed(0)}/${gb.toFixed(0)}ms ${q.marks} ${q.board.slice(-6)} 着地音${p.hits}/${q.hits}${alike ? '' : ` ${JSON.stringify([wa, wb])}`}`)
+  }
 }
 
 /** 溶ける音だけ読めないとき、以前の消去音で続け、着地音は鳴る */
@@ -348,8 +684,8 @@ const foretoldError = s => Number.isFinite(s.foretold) && Number.isFinite(s.cont
 
 /** 予約したのに接触が来ないとき、引き継ぎ済みと数えず、音も残さない。次の着地にも響かせない */
 async function noShow() {
-  const p = await open({ viewport: { width: 800, height: 600 } })
-  await p.click('#toy'); await p.waitForTimeout(800)
+  const p = await open({ viewport: { width: 800, height: 600 } }, '?lab')
+  await p.keyboard.press('Shift'); await p.waitForFunction(() => window.toron.audio.ready); await p.waitForTimeout(800)
   const r = await p.evaluate(async () => {
     const t = window.toron, a = t.audio, wait = ms => new Promise(r => setTimeout(r, ms))
     a.leadSec = () => 0.03            // 端末の申告遅延によらず、必ず予約させる
@@ -379,8 +715,9 @@ async function noShow() {
 
 /** 基準シーンの繰り返しと、視点に合わせた音の向き */
 async function toy() {
-  const p = await open({ viewport: { width: 1000, height: 700 } })
-  await p.click('#toy'); await p.waitForTimeout(800)
+  const p = await open({ viewport: { width: 1000, height: 700 } }, '?lab')
+  ok('基準シーンは ?lab から開く', await p.evaluate(() => window.toron.screen === 'toy' && document.querySelector('#toybar').checkVisibility()))
+  await p.keyboard.press('Shift'); await p.waitForFunction(() => window.toron.audio.ready); await p.waitForTimeout(800)
   // 端末の申告遅延が小さくても検査が空振りしないよう、先読みを必ず働かせる
   const own = await p.evaluate(() => { const t = window.toron, a = t.audio; a.stats.length = 0; const r = { 申告遅延: a.latencyMs, 先回り: a.leadSec(t.frameSec) * 1000, 先回り60Hz: a.leadSec(1 / 60) * 1000 }; a.leadSec = () => 0.05; return r })
   for (let i = 0; i < 10; i++) {
@@ -403,9 +740,9 @@ async function toy() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { desktop, moveSilent, touch, fixtures, toy, noShow, melt, half, fallback, pauses, frozen }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'touch'], ['fixtures', 'toy', 'noShow'], ['melt', 'fallback', 'frozen'], ['pauses'], ['half']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['half']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

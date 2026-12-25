@@ -83,4 +83,39 @@ console.log(JSON.stringify(await page.evaluate(async sec => {
   const q = (a, k) => [...a].sort((x, y) => x - y)[Math.floor(a.length * k)]?.toFixed(2)
   return { 盤面: '溶けている間', 描画: app.qualityLabel, 回数: n, フレーム数: T.length, 間隔中央値: q(T, 0.5), 間隔95: q(T, 0.95), 間隔99: q(T, 0.99), 間隔最大: q(T, 0.9999), CPU中央値: q(C, 0.5), CPU95: q(C, 0.95), CPU最大: q(C, 0.9999), 準備完了率: `${ready.filter(v => v).length}/${ready.length}`, 消える直前からの最長: first.map(v => +v.toFixed(0)).join() }
 }, Math.min(+sec, 15))))
+// 連鎖のすぐ後に次の一手を重ね、残液が最も多い間の描画。続けて、最後の液が消えた後に部品が増えていないかを見る
+console.log(JSON.stringify(await page.evaluate(async sec => {
+  const app = window.toron, wait = ms => new Promise(r => setTimeout(r, ms)), T = [], C = [], rest = [], v = app.view
+  const end = performance.now() + sec * 1000
+  let n = 0, most = 0, faces = 0
+  while (performance.now() < end || n < 2) {
+    app.startGame(3)
+    const g = app.game, put = (cells, color) => { const b = g.board.add(cells, color); app.stage.place(b.id, b.cells, b.color) }
+    // 2段目が消え、残った1マスが落ちて1段目もそろう
+    for (let z = 0; z < 4; z++) { if (z) put([[0, 0, z], [1, 0, z]], z); else put([[1, 0, 0]], 0); put([[2, 0, z], [3, 0, z]], z + 2) }
+    for (let z = 0; z < 4; z++) { if (z) put([[0, 1, z], [1, 1, z]], z + 1); put([[2, 1, z], [3, 1, z]], z + 3) }
+    put([[0, 2, 0]], 4)
+    // 1段目の穴の上は空けておけないので、支えのない1マスは2段目が消えた時に落ちる
+    await wait(300)
+    if (g.piece) { app.stage.world.remove(g.piece.id); v.drop(g.piece.id); g.piece = null }
+    g.drain(); put([[0, 1, 0], [1, 1, 0]], 1)
+    app.stage.handle({ type: 'land', blob: [...g.board.blobs.values()].at(-1) }, g)
+    g.enter('impact', 9)
+    while (!v.residue.busy) await wait(1)
+    const from = app.frameTimes.length
+    // 次のピースが出たら、動かしながらすぐ落とす。2手続ける
+    for (let k = 0; k < 2; k++) {
+      while (g.phase !== 'hold') { most = Math.max(most, v.residue.count); faces = Math.max(faces, v.pools.size); await wait(8) }
+      for (const a of ['spin', 'tilt']) { app.act(a); await wait(90) }
+      app.act('drop'); await wait(60)
+    }
+    await wait(900)
+    T.push(...app.frameTimes.slice(from)); C.push(...app.cpuTimes.slice(from)); n++
+    // 寿命の残りは早回しで待つ
+    app.speed = 4; while (v.residue.busy) await wait(20); app.speed = 1; await wait(150)
+    const m = v.gl.info.memory; rest.push([m.geometries - g.board.blobs.size, m.textures, v.pools.size + v.flows.length].join('/'))
+  }
+  const q = (a, k) => [...a].sort((x, y) => x - y)[Math.floor(a.length * k)]?.toFixed(2)
+  return { 盤面: '連鎖+次の2手、残液あり', 描画: app.qualityLabel, 回数: n, 連鎖: app.game.bestChain, フレーム数: T.length, 間隔中央値: q(T, 0.5), 間隔95: q(T, 0.95), 間隔99: q(T, 0.99), 間隔最大: q(T, 0.9999), CPU中央値: q(C, 0.5), CPU95: q(C, 0.95), CPU最大: q(C, 0.9999), 残液の粒と雫: most, 残液の面: faces, '消えた後の 形/画/液の面': [...new Set(rest)].join(' → ') }
+}, Math.min(+sec, 15))))
 await browser.close()

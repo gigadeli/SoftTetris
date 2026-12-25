@@ -33,20 +33,18 @@ button { border: 0; background: none; cursor: pointer; touch-action: manipulatio
 .score .bump { animation: bump .5s cubic-bezier(.3, 1.6, .5, 1); }
 @keyframes bump { 30% { transform: translateY(-5px); } }
 .tools { display: flex; gap: 6px; pointer-events: auto; }
-.icon { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; }
-.icon:hover { background: var(--plate); }
+.icon { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; }
 svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; display: block; }
 
-#dock, #toybar {
+#dock {
   position: fixed; z-index: 2; left: 50%; transform: translateX(-50%);
   bottom: max(18px, env(safe-area-inset-bottom)); display: flex; align-items: stretch; gap: 14px;
 }
 .group { display: flex; background: var(--plate); border-radius: 22px; padding: 5px; }
-#dock button, #toybar button {
+#dock button {
   position: relative; min-width: 58px; min-height: 58px; padding: 6px 10px; border-radius: 17px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
 }
-#dock button:hover, .cases button:hover { background: rgba(255, 255, 255, .7); }
 #dock button:active, .drop:active { transform: scale(.97); }
 #dock span { font-size: 13px; line-height: 1.35; white-space: nowrap; }
 #dock button[aria-pressed="true"] { background: #fff; }
@@ -54,18 +52,12 @@ kbd { font: 500 11px/1.3 ui-sans-serif, system-ui, sans-serif; color: var(--ink-
 #dock .drop, .drop {
   background: var(--jelly); color: #2a1a44; font-weight: 600; transition: background-color .35s;
 }
-#dock .drop:hover, .drop:hover { background: var(--jelly); filter: brightness(1.05); }
 .drop kbd { color: inherit; opacity: .85; }
 #dock .act button { min-width: 76px; }
 #dock .act span { font-size: 15px; }
 #dock.wait .turn, #dock.wait .act { opacity: .5; }
 #dock.bad .drop { background: #cfc6da; }
 .group { transition: opacity .25s; }
-
-#toybar .cases { display: flex; background: var(--plate); border-radius: 22px; padding: 5px; }
-#toybar .cases button { min-width: 68px; font-size: 14px; }
-#toybar .cases [aria-checked="true"] { background: #fff; font-weight: 600; }
-#toybar .drop { min-width: 118px; border-radius: 22px; min-height: 68px; font-size: 16px; }
 
 #say {
   position: fixed; z-index: 2; left: 50%; top: max(20px, env(safe-area-inset-top)); transform: translateX(-50%);
@@ -83,8 +75,7 @@ kbd { font: 500 11px/1.3 ui-sans-serif, system-ui, sans-serif; color: var(--ink-
 .sheet p { font-size: 17px; }
 .sheet small { font-size: 13px; color: #59487a; margin-top: 6px; }
 .sheet > .drop { min-width: 190px; min-height: 58px; border-radius: 20px; font-size: 18px; padding: 0 30px; margin-top: 12px; }
-.text { min-height: 46px; padding: 0 4px; text-decoration: underline; text-decoration-color: rgba(58, 40, 86, .35); text-underline-offset: 6px; }
-.text:hover { text-decoration-color: currentColor; }
+.text { min-height: 48px; padding: 0 4px; text-decoration: underline; text-decoration-color: rgba(58, 40, 86, .35); text-underline-offset: 6px; }
 #start { pointer-events: none; }
 #start > button { pointer-events: auto; }
 #paused, #over { background: rgba(224, 212, 240, .78); }
@@ -98,31 +89,41 @@ kbd { font: 500 11px/1.3 ui-sans-serif, system-ui, sans-serif; color: var(--ink-
 .result dt { font-size: 14px; color: #59487a; }
 .result dd { font-size: 56px; line-height: 1.15; font-variant-numeric: tabular-nums; }
 
-#lab {
-  position: fixed; z-index: 4; left: 14px; bottom: 100px; font: 12px/1.6 ui-monospace, Consolas, monospace;
-  background: rgba(255, 255, 255, .8); border-radius: 12px; padding: 12px 14px; width: 268px; white-space: pre-wrap;
+/* 指では、離したあとも押した跡が残って見えるので、重ねた色はマウスのときだけ */
+@media (hover: hover) {
+  .icon:hover { background: var(--plate); }
+  #dock button:hover { background: rgba(255, 255, 255, .7); }
+  #dock .drop:hover, .drop:hover { background: var(--jelly); filter: brightness(1.05); }
+  .text:hover { text-decoration-color: currentColor; }
 }
-#lab label { display: flex; justify-content: space-between; align-items: center; }
-
 @media (pointer: coarse) { kbd { display: none; } }
+/* 片手の親指で届くよう、下に集める。落とすをいちばん大きく、そっとをその隣に */
 @media (max-width: 760px) {
-  #dock { left: 10px; right: 10px; transform: none; flex-wrap: wrap; justify-content: space-between; gap: 8px; bottom: max(10px, env(safe-area-inset-bottom)); }
-  #dock kbd, #toybar kbd { display: none; }
+  #dock { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); transform: none; flex-wrap: wrap; justify-content: space-between; gap: 8px; bottom: max(10px, env(safe-area-inset-bottom)); }
+  #dock kbd { display: none; }
   #dock .turn { order: 1; } #dock .look { order: 2; }
   #dock .act { order: 3; flex: 1 0 100%; }
-  #dock .act button { flex: 1; min-height: 54px; }
-  #dock .act .drop { flex: 1.7; }
-  #dock button { min-width: 48px; min-height: 52px; padding: 5px 7px; }
-  #toybar { flex-direction: column; width: calc(100% - 20px); gap: 8px; }
-  #toybar .cases button { flex: 1; min-width: 0; min-height: 50px; }
-  #toybar .drop { min-height: 58px; }
+  #dock .act button { flex: 1; min-height: 58px; }
+  #dock .act .drop { flex: 2.1; }
+  #dock button { min-width: 50px; min-height: 52px; padding: 5px; }
+  #say { top: calc(max(16px, env(safe-area-inset-top)) + 50px); font-size: 14px; }
   .sheet { justify-content: flex-end; padding-bottom: max(7vh, 40px); }
   #paused, #over { justify-content: center; }
 }
+@media (max-width: 350px) {
+  #dock { left: 6px; right: 6px; }
+  .group { padding: 3px; }
+  #dock button { min-width: 48px; padding: 4px 2px; }
+}
+/* 横に持ったときは一段に収め、箱に高さを残す */
 @media (max-height: 480px) {
-  #dock button { min-height: 46px; }
+  #dock { left: 50%; right: auto; transform: translateX(-50%); flex-wrap: nowrap; justify-content: center; gap: 10px; bottom: max(6px, env(safe-area-inset-bottom)); }
+  #dock .act { order: 3; flex: 0 0 auto; }
+  #dock button, #dock .act button { min-width: 50px; min-height: 50px; padding: 3px 6px; }
+  #dock .act button { min-width: 72px; } #dock .act .drop { min-width: 116px; }
   #dock span { font-size: 12px; }
   #dock kbd { display: none; }
+  #say { top: max(18px, env(safe-area-inset-top)); }
   .sheet { gap: 8px; overflow: auto; justify-content: safe center; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
