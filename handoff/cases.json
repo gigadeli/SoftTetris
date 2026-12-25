@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "axes": ["xRight", "yUp", "zFront"],
+  "size": [4, 6, 4],
+  "shapes": {
+    "bar":    { "cells": [[0,0,0],[1,0,0]],                 "orientations": 3 },
+    "elbow":  { "cells": [[0,0,0],[1,0,0],[0,0,1]],         "orientations": 12 },
+    "square": { "cells": [[0,0,0],[1,0,0],[0,0,1],[1,0,1]], "orientations": 3 },
+    "corner": { "cells": [[0,0,0],[1,0,0],[0,0,1],[0,1,0]], "orientations": 8 },
+    "twist":  { "cells": [[0,0,0],[1,0,0],[1,0,1],[1,1,1]], "orientations": 12 }
+  },
+  "drops": [
+    {
+      "id": "rear-corner",
+      "layers": [["##..","##.#","####","####"]],
+      "shape": "corner",
+      "local": [[0,0,0],[1,0,0],[0,0,1],[0,1,0]],
+      "originXZ": [2,0],
+      "expected": { "landingY": 0, "clearWaves": [[0]], "remaining": [[2,0,0]] }
+    },
+    {
+      "id": "bridge",
+      "layers": [["....",".#..","....","...."],["....",".#..","....","...."]],
+      "shape": "bar",
+      "local": [[0,0,0],[1,0,0]],
+      "originXZ": [1,1],
+      "expected": { "landingY": 2, "clearWaves": [], "remaining": [[1,0,1],[1,1,1],[1,2,1],[2,2,1]] }
+    },
+    {
+      "id": "two-at-once",
+      "layers": [[".###","####","####","####"],[".###","####","####","####"]],
+      "shape": "bar",
+      "local": [[0,0,0],[0,1,0]],
+      "originXZ": [0,0],
+      "expected": { "landingY": 0, "clearWaves": [[0,1]], "remaining": [] }
+    },
+    {
+      "id": "cascade",
+      "layers": [["###.","####","####","####"],["##..","####","####","####"]],
+      "shape": "elbow",
+      "local": [[0,0,0],[1,0,0],[1,1,0]],
+      "originXZ": [2,0],
+      "expected": { "landingY": 1, "clearWaves": [[1],[0]], "remaining": [] }
+    },
+    {
+      "id": "raised-foot",
+      "layers": [["....","..#.","....","...."]],
+      "shape": "elbow",
+      "local": [[0,0,0],[0,1,0],[1,1,0]],
+      "originXZ": [1,1],
+      "expected": { "landingY": 0, "clearWaves": [], "remaining": [[1,0,1],[2,0,1],[1,1,1],[2,1,1]] }
+    }
+  ],
+  "fitOnly": [
+    { "id": "vertical-only", "shape": "bar", "topPlusOneByZ": [[6,6,6,4],[6,6,6,6],[6,6,6,6],[6,6,6,6]], "fits": true },
+    { "id": "one-cell-left", "shape": "bar", "topPlusOneByZ": [[6,6,6,5],[6,6,6,6],[6,6,6,6],[6,6,6,6]], "fits": false }
+  ],
+  "rawAudio": {
+    "file": "../jelly-landing.wav",
+    "sampleRate": 48000,
+    "unit": "ms",
+    "segments": [
+      { "start": 268,  "onset": 272,  "peak": 285,  "end": 530 },
+      { "start": 1758, "onset": 1762, "peak": 1770, "end": 1980 },
+      { "start": 3218, "onset": 3222, "peak": 3230, "end": 3400 },
+      { "start": 4645, "onset": 4649, "peak": 4679, "end": 4910 },
+      { "start": 6176, "onset": 6180, "peak": 6205, "end": 6610 }
+    ]
+  }
+}

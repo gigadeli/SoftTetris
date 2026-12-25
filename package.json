@@ -1,0 +1,31 @@
+{
+  "name": "toron",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node scripts/e2e.mjs",
+    "audio:cut": "node scripts/cut-audio.mjs",
+    "bench": "node scripts/bench.mjs",
+    "start:check": "node scripts/start.mjs",
+    "shots": "node scripts/shots.mjs",
+    "listen": "node scripts/listen.mjs",
+    "melt": "node scripts/melt.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

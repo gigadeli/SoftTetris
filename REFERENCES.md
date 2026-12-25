@@ -1,0 +1,16 @@
+# とろん ｜ 質感・音の制作メモ
+
+## 画の目標
+
+[立体ケースのコンセプト画](./concept-3d.png) は内蔵の ImageGen で生成。構図と質感の見本であり、画中の塊の数や寸法はゲームの判定を表さない。使用したプロンプトは以下の通り。
+
+Use case: stylized-concept. Asset type: premium photoreal product visualization, art direction keyframe for an original 3D ASMR jelly stacking puzzle. Square composition. Single scene, no writing, no UI.
+Camera looking obliquely DOWN from 36 degrees elevation at a beautiful small open-topped clear acrylic square bin on a pearl white frosted plinth, slight lilac seamless studio background, long lens. The square footprint extends JUST AS FAR BACK AS IT IS WIDE. Front corner turned toward us. See the top, front and side with unmistakable spatial depth. Frame the entire vessel closely, from the tabletop through the action. Transparent thin polished walls, very subtle rim reflections. A narrow fillet around the base catches pastel rainbow light.
+Inside are soft edible gelatin puzzle shapes tightly stacked into interlocking stepped terraces across the width AND depth. The vessel is about half filled. Each piece is a SINGLE SEAMLESS thick rounded geometric shape formed as one molded jelly, some elbow-shaped, some short oblong bars, some solid stepped 3D corner forms, each one a different luminous fruit color. About four block widths across. The key moment: a large glossy translucent turquoise bent elbow jelly has just landed slightly tilted on a lower raspberry-pink piece, its floppy projecting arm visibly bending and squishing, a small bulge where they touch, weighted and yielding. Other pieces are lavender grape, apricot orange, lemon yellow, spearmint. Distinct open pockets between some pieces. Several visible heights and depth rows. 
+Exceptional realism of soft wobbly Japanese agar jelly, luminous translucent body, tiny suspended microbubbles sparsely, darker saturated rims and softly scattering centers, soft deformation, large silky white rectangular softbox reflections stretching over swollen surfaces, beautiful transmitted colored light caustics on the milky base, delicate contact shadows. Looks like a high-end path traced macro product film still. Clear sharp silhouettes throughout stack. Fresh, tactile, irresistible. No people, no water, no drips, no splashes, no liquid container fill, no letters, no faces, no logos, no additional props, no seams between units of a single colored shape. Avoid rigid glass candy and hard plastic.
+
+## 音の目標
+
+[試聴用ステレオ音源](./toron-asmr.wav) は Sound で生成した着地音を使い、5回の接触に分けて編集。音の位置、速度、音量、奥の音の高域を調整し、各アタックを使って短い弾性の共鳴と減衰する揺り返しを加えた。BGMなし。ゲーム内の同時発音や実際の出力遅延は別途検証する。原音用プロンプトは以下の通り。
+
+Close stereo ASMR foley of soft solid wobbling dessert jelly blocks landing in a quiet studio. Four separate unhurried landings with clean silence between: first a small gentle plop on an acrylic tray, then a slightly heavier cushiony wet rounded thup with two tiny elastic settling jiggles, then a soft jelly on jelly squish, finally two staggered pillowy drops settling into one another. Extremely intimate, detailed and tactile, mellow low mid body, gentle springy release and subtle smooth sticky surface sound, soothing and delicate. No sharp peaks, no water splashing, no room noise, no human sounds, no voice, no music or cartoon effects. Let the last wobble decay to silence.

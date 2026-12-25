@@ -1,0 +1,192 @@
+import type { Game, GameEvent, Piece } from '../game/game'
+import { SHAPES } from '../game/shapes'
+import { cellKey, type BlobId, type V3 } from '../game/types'
+import { SoftBody, matToQuat } from '../physics/body'
+import { World, type Contact } from '../physics/world'
+import type { Pour } from '../render/melt'
+import type { GuideCell, JellyRenderer } from '../render/renderer'
+import { MELT, PHYS, RULES } from '../tuning'
+
+const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは重ならない
+
+/** 盤面の出来事を柔体と表示へ伝える。ルールの結果には一切影響しない。 */
+export class Stage {
+  readonly world = new World()
+  /** いま溶けている層。1回の消去につき一つで、放す時刻はルールが、消え終える時刻は刻みの数が決める */
+  private melt: Pour | null = null
+  private nextGhost = GHOST
+  private held: BlobId | null = null
+
+  constructor(private view: JellyRenderer) {
+    // よく出る形を開始画面のうちに一つずつ用意し、出現時の引っかかりを避ける
+    for (const s of Object.values(SHAPES)) this.shapes.push(() => view.prepare(s))
+    this.shapes.push(() => { this.shapes.push(...(view.rehearse() ?? [])) })
+  }
+
+  reset(): void { this.warm = []; this.world.clear(); this.view.clear(); this.melt = null; this.held = null }
+
+  /** 残液まで片付ける。支えの体も、残っていれば外す */
+  private dry(): void {
+    if (!this.melt) return
+    this.unprop(this.melt)
+    this.melt = null
+    this.view.dry()
+  }
+  private unprop(m: Pour): void { for (const g of m.gone) this.world.remove(g.body.id) }
+
+  place(id: BlobId, cells: readonly V3[], color: number, y = 0): SoftBody {
+    const b = new SoftBody(id, cells, color)
+    b.setPose([b.pivot[0], b.pivot[1] + y, b.pivot[2]], [0, 0, 0, 1])
+    b.t = PHYS.settleTo
+    this.world.add(b)
+    this.view.add(b)
+    return b
+  }
+
+  private hold(p: Piece): void {
+    const b = new SoftBody(p.id, SHAPES[p.shape], p.color)
+    b.setPose(p.at.p, [...p.at.q])
+    b.enter('held')
+    this.world.add(b)
+    this.view.add(b)
+    this.view.setFade(p.id, 0.02, true)
+    this.view.setFade(p.id, 1)
+    this.held = p.id
+  }
+
+  /** 構え中のピースの姿勢を、ルールの刻み(60 Hz)ごとに渡す */
+  follow(p: Piece | null): void {
+    if (!p || this.held !== p.id) return
+    const b = this.world.bodies.get(p.id)
+    if (!b || b.mode !== 'held') return
+    b.carry(p.at.p, p.at.q)
+  }
+
+  private warm: (() => void)[] = []
+  /** 起動時に用意する形。場面を切り替えても捨てない */
+  private readonly shapes: (() => void)[] = []
+
+  /** 着地した時点で次に溶ける形が分かるので、溶け始めるまでの間に少しずつ用意する */
+  private foresee(game: Game): void {
+    const wave = game.board.peek()
+    if (!wave) return
+    const jobs = [...wave.removed.map(r => ({ parent: r.parent, cells: r.cells })), ...wave.fragments.filter(f => f.parent !== f.id).map(f => ({ parent: f.parent, cells: f.from }))]
+    for (const j of jobs) this.warm.push(() => {
+      const p = this.world.bodies.get(j.parent)
+      if (p && p.cells.length !== j.cells.length) this.view.prepare(localCells(p, j.cells), p.cells)
+    })
+    // 溶ける形のうち、揺れによらない部分も先に作る
+    const gone = wave.removed.map(r => ({ r, p: this.world.bodies.get(r.parent) }))
+    if (gone.some(g => !g.p)) return
+    const plan = { gone: gone.map(({ r, p }) => ({ cells: r.cells, color: p!.color })), left: wave.fragments.map(f => ({ cells: f.from })) }
+    this.warm.push(...(this.view.foresee(plan, gone.map(({ r, p }) => ({ body: { R: p!.R, pos: p!.aimPos, pivot: p!.pivot }, cells: localCells(p!, r.cells), parent: r.cells.length === p!.cells.length ? undefined : p!.cells }))) ?? []))
+  }
+  /** 描画フレームごとに1回呼ぶ。軽い仕事が続くときは、3 ms を超えるまでまとめて進める */
+  prewarm(): void {
+    const from = performance.now()
+    do {
+      const job = this.warm.shift() ?? this.shapes.shift()
+      if (!job) return
+      job()
+    } while (performance.now() - from < 3)
+  }
+
+  handle(e: GameEvent, game?: Game): void {
+    const { world, view } = this
+    switch (e.type) {
+      case 'land': if (game) this.foresee(game); return
+      case 'spawn': this.hold(e.piece); return
+      case 'release': {
+        const b = world.bodies.get(e.piece.id)!
+        b.aimPos = [e.piece.x + 0.5, e.pivotY + 0.5, e.piece.z + 0.5]
+        b.aimQ = matToQuat(e.piece.mat)
+        view.setFade(e.piece.id, 1, true)
+        b.drop(e.pivotY + 0.5)
+        this.held = null
+        return
+      }
+      case 'clear': {
+        const cut = new Map<BlobId, SoftBody>()
+        const parentOf = (id: BlobId): SoftBody => {
+          let p = cut.get(id)
+          if (!p) { p = world.bodies.get(id)!; cut.set(id, p) }
+          return p
+        }
+        this.dry()
+        // 溶ける断片は、放すまで上を支える仮の体として残す。形は接触したときのまま縮めない
+        const gone = e.wave.removed.map(r => {
+          const p = parentOf(r.parent), body = SoftBody.cutFrom(p, this.nextGhost++, localCells(p, r.cells))
+          body.enter('squeeze'); body.t = 0.3
+          return { body, parent: p.cells, cells: r.cells }
+        })
+        const made: [SoftBody, readonly V3[]][] = [], left: { body: SoftBody; cells: readonly V3[] }[] = []
+        for (const f of e.wave.fragments) {
+          let b = world.bodies.get(f.id)
+          if (f.parent !== f.id || !b) {
+            const p = parentOf(f.parent)
+            b = SoftBody.cutFrom(p, f.id, localCells(p, f.from))
+            b.t = 0.3
+            made.push([b, p.cells])
+          }
+          left.push({ body: b, cells: f.from })
+        }
+        for (const id of cut.keys()) { world.remove(id); view.drop(id) }
+        for (const g of gone) world.add(g.body)
+        for (const [b, parent] of made) { world.add(b); view.add(b, b.cells.length === parent.length ? undefined : parent) }
+        this.melt = { gone, left, steps: 0 }
+        view.pour(this.melt)
+        world.wakeAll()
+        return
+      }
+      case 'refall':
+        // 支えを外すのと落とし始めるのは同じ刻み
+        if (this.melt) this.unprop(this.melt)
+        view.loosen()
+        world.wakeAll()
+        for (const f of e.wave.fragments) {
+          const b = world.bodies.get(f.id)
+          if (b && f.drop > 0) b.drop(b.aimPos[1] - f.drop)
+          else if (b) b.t = Math.min(b.t, 0.3)
+        }
+        // 連鎖するなら、落ちている間に次の下ごしらえを始める
+        if (game) this.foresee(game)
+        return
+      default:
+    }
+  }
+
+  /** 柔体を120 Hzの1刻みだけ進め、起きた接触を返す */
+  step(): Contact[] {
+    this.world.step()
+    if (this.melt && ++this.melt.steps >= (MELT.end * PHYS.hz) / RULES.tickHz) this.dry()
+    const c = this.world.drain()
+    this.view.feel(c)
+    return c
+  }
+}
+
+/** 盤面のセルを、元の塊の並び順を保ったローカル座標にする(同じ形の下ごしらえを使い回すため) */
+function localCells(p: SoftBody, cells: readonly V3[]): V3[] {
+  const want = new Set(cells.map(c => cellKey(p.toLocalCell(c))))
+  return p.cells.filter(c => want.has(cellKey(c)))
+}
+
+/** 着地面の輪郭。足元が自分自身でないセルだけを描き、隣り合う辺は消す。 */
+export function guideCells(cells: readonly V3[]): GuideCell[] {
+  const has = new Set(cells.map(cellKey))
+  return cells.filter(c => !has.has(cellKey([c[0], c[1] - 1, c[2]]))).map(c => {
+    const open = (dx: number, dz: number) => (has.has(cellKey([c[0] + dx, c[1], c[2] + dz])) && !has.has(cellKey([c[0] + dx, c[1] - 1, c[2] + dz])) ? 0 : 1)
+    return { pos: c, edges: [open(-1, 0), open(1, 0), open(0, -1), open(0, 1)] }
+  })
+}
+
+/** 視点と着地点の間にある塊 */
+export function occluders(game: Game, cells: readonly V3[], azimuth: number, elevation: number): Set<BlobId> {
+  const d = [Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.cos(azimuth) * Math.cos(elevation)] as const
+  const grid = game.board.grid(), out = new Set<BlobId>()
+  for (const c of cells) for (let s = 0.4; s < 7; s += 0.2) {
+    const id = grid.get(cellKey([Math.floor(c[0] + 0.5 + d[0] * s), Math.floor(c[1] + 0.5 + d[1] * s), Math.floor(c[2] + 0.5 + d[2] * s)]))
+    if (id !== undefined) out.add(id)
+  }
+  return out
+}
