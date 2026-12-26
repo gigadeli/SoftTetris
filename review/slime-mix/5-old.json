@@ -1,0 +1,987 @@
+[
+ {
+  "kind": "normal",
+  "at": 0,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 0.1436
+ },
+ {
+  "kind": "normal",
+  "at": 1.5,
+  "hits": [
+   {
+    "name": "d",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 1.6436
+ },
+ {
+  "kind": "normal",
+  "at": 3,
+  "hits": [
+   {
+    "name": "e",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 3.1436
+ },
+ {
+  "kind": "normal",
+  "at": 4.5,
+  "hits": [
+   {
+    "name": "d",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 4.6436
+ },
+ {
+  "kind": "normal",
+  "at": 6,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 6.1436
+ },
+ {
+  "kind": "normal",
+  "at": 7.5,
+  "hits": [
+   {
+    "name": "d",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 7.6436
+ },
+ {
+  "kind": "normal",
+  "at": 9,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 9.1436
+ },
+ {
+  "kind": "normal",
+  "at": 10.5,
+  "hits": [
+   {
+    "name": "e",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 10.6436
+ },
+ {
+  "kind": "normal",
+  "at": 12,
+  "hits": [
+   {
+    "name": "d",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 12.1436
+ },
+ {
+  "kind": "normal",
+  "at": 13.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.657,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0306,
+    "touched": 0.7604,
+    "started": 0.75,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6167,
+    "strength": 0.0023,
+    "length": 0.0592,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 13.6436
+ },
+ {
+  "kind": "low",
+  "at": 15,
+  "hits": [
+   {
+    "name": "b",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 15.4174
+ },
+ {
+  "kind": "low",
+  "at": 16.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 16.9174
+ },
+ {
+  "kind": "low",
+  "at": 18,
+  "hits": [
+   {
+    "name": "b",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 18.4174
+ },
+ {
+  "kind": "low",
+  "at": 19.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 19.9174
+ },
+ {
+  "kind": "low",
+  "at": 21,
+  "hits": [
+   {
+    "name": "b",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 21.4174
+ },
+ {
+  "kind": "low",
+  "at": 22.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 22.9174
+ },
+ {
+  "kind": "low",
+  "at": 24,
+  "hits": [
+   {
+    "name": "b",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 24.4174
+ },
+ {
+  "kind": "low",
+  "at": 25.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 25.9174
+ },
+ {
+  "kind": "low",
+  "at": 27,
+  "hits": [
+   {
+    "name": "b",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 27.4174
+ },
+ {
+  "kind": "low",
+  "at": 28.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.291,
+    "touched": 0.1868,
+    "started": 0.1833,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 28.9174
+ },
+ {
+  "kind": "floor",
+  "at": 30,
+  "hits": [
+   {
+    "name": "e",
+    "power": 0.763,
+    "touched": 0.4521,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": false
+   },
+   {
+    "name": "a",
+    "power": 0.0359,
+    "touched": 0.6743,
+    "started": 0.6667,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [],
+  "begin": 30.1436
+ },
+ {
+  "kind": "corner",
+  "at": 31.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.5746,
+    "touched": 0.4493,
+    "started": 0.4333,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0507,
+    "touched": 0.6826,
+    "started": 0.6667,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.5833,
+    "strength": 0.0015,
+    "length": 0.0537,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 31.6436
+ },
+ {
+  "kind": "wide",
+  "at": 33,
+  "hits": [
+   {
+    "name": "e",
+    "power": 0.771,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0409,
+    "touched": 0.7243,
+    "started": 0.7167,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6833,
+    "strength": 0.0026,
+    "length": 0.0538,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 33.1436
+ },
+ {
+  "kind": "wide",
+  "at": 34.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.771,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0409,
+    "touched": 0.7243,
+    "started": 0.7167,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6833,
+    "strength": 0.0026,
+    "length": 0.0538,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 34.6436
+ },
+ {
+  "kind": "wide",
+  "at": 36,
+  "hits": [
+   {
+    "name": "d",
+    "power": 0.771,
+    "touched": 0.4549,
+    "started": 0.45,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0409,
+    "touched": 0.7243,
+    "started": 0.7167,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6833,
+    "strength": 0.0026,
+    "length": 0.0538,
+    "pair": [
+     1,
+     9
+    ]
+   }
+  ],
+  "begin": 36.1436
+ },
+ {
+  "kind": "part",
+  "at": 37.5,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.4938,
+    "touched": 0.8715,
+    "started": 0.8667,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "b",
+    "power": 0.0136,
+    "touched": 0.9049,
+    "started": 0.9,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   },
+   {
+    "name": "a",
+    "power": 0.0982,
+    "touched": 0.9382,
+    "started": 0.9333,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   },
+   {
+    "name": "b",
+    "power": 0.2118,
+    "touched": 0.9882,
+    "started": 0.9833,
+    "detail": null,
+    "peels": 1,
+    "stick": false
+   },
+   {
+    "name": "b",
+    "power": 0.0342,
+    "touched": 1.1854,
+    "started": 1.1833,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [
+   {
+    "take": 1,
+    "started": 0.1333,
+    "layers": 1
+   }
+  ],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.9083,
+    "strength": 0.9916,
+    "length": 0.0513,
+    "pair": [
+     9,
+     10
+    ]
+   },
+   {
+    "kind": "part",
+    "sec": 0.925,
+    "strength": 0.9915,
+    "length": 0.1353,
+    "pair": [
+     10,
+     9
+    ]
+   },
+   {
+    "kind": "part",
+    "sec": 0.9417,
+    "strength": 0.992,
+    "length": 0.3523,
+    "pair": [
+     9,
+     10
+    ]
+   },
+   {
+    "kind": "snap",
+    "sec": 0.9667,
+    "strength": 0.992,
+    "length": 0.612,
+    "pair": [
+     9,
+     10
+    ]
+   },
+   {
+    "kind": "snap",
+    "sec": 0.975,
+    "strength": 0.9915,
+    "length": 0.5625,
+    "pair": [
+     10,
+     9
+    ]
+   },
+   {
+    "kind": "slip",
+    "sec": 0.9833,
+    "strength": 0.9927,
+    "length": 0.0525,
+    "pair": [
+     1,
+     2
+    ]
+   },
+   {
+    "kind": "slip",
+    "sec": 1.05,
+    "strength": 0.0028,
+    "length": 0.0624,
+    "pair": [
+     2,
+     9
+    ]
+   },
+   {
+    "kind": "slip",
+    "sec": 1.175,
+    "strength": 0.0011,
+    "length": 0.0565,
+    "pair": [
+     2,
+     10
+    ]
+   }
+  ],
+  "begin": 37.6
+ },
+ {
+  "kind": "cascade",
+  "at": 40.1,
+  "hits": [
+   {
+    "name": "a",
+    "power": 0.762,
+    "touched": 0.6021,
+    "started": 0.6,
+    "detail": null,
+    "peels": 1,
+    "stick": true
+   },
+   {
+    "name": "a",
+    "power": 0.0349,
+    "touched": 0.6326,
+    "started": 0.6167,
+    "detail": null,
+    "peels": 0,
+    "stick": false
+   },
+   {
+    "name": "d",
+    "power": 0.51,
+    "touched": 1.6035,
+    "started": 1.6,
+    "detail": null,
+    "peels": 1,
+    "stick": false
+   }
+  ],
+  "fines": [],
+  "melts": [
+   {
+    "take": 2,
+    "started": 0.75,
+    "layers": 1
+   },
+   {
+    "take": 3,
+    "started": 1.7667,
+    "layers": 1
+   }
+  ],
+  "bonds": [
+   {
+    "kind": "slip",
+    "sec": 0.6333,
+    "strength": 0.5569,
+    "length": 0.0561,
+    "pair": [
+     1,
+     2
+    ]
+   },
+   {
+    "kind": "slip",
+    "sec": 0.6333,
+    "strength": 0.5569,
+    "length": 0.0609,
+    "pair": [
+     2,
+     4
+    ]
+   },
+   {
+    "kind": "slip",
+    "sec": 0.6917,
+    "strength": 0.0003,
+    "length": 0.0718,
+    "pair": [
+     92,
+     11
+    ]
+   }
+  ],
+  "begin": 40.2
+ }
+]

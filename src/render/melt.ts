@@ -1,3 +1,5 @@
+import { curve } from '../curve'
+export { curve }
 import type { V3 } from '../game/types'
 import type { SoftBody } from '../physics/body'
 import { ISO, step5, type Surface } from '../physics/shape'
@@ -19,20 +21,7 @@ export type Plan = { gone: readonly { cells: readonly V3[]; color: number }[]; l
 /** 上限の数と、液の地図の細かさ */
 export type Few = { strings: number; drips: number; loose: number; grains: number; pool: number }
 
-/** 折れ点を通り、行き過ぎも逆戻りもしない滑らかな曲線 */
-export function curve(keys: readonly (readonly [number, number])[]): (x: number) => number {
-  const n = keys.length, d = keys.slice(1).map((k, i) => (k[1] - keys[i]![1]) / (k[0] - keys[i]![0]))
-  const m = keys.map((_, i) => (i === 0 || i === n - 1 ? 0 : d[i - 1]! * d[i]! <= 0 ? 0 : (2 * d[i - 1]! * d[i]!) / (d[i - 1]! + d[i]!)))
-  return x => {
-    if (x <= keys[0]![0]) return keys[0]![1]
-    if (x >= keys[n - 1]![0]) return keys[n - 1]![1]
-    let i = 0
-    while (x > keys[i + 1]![0]) i++
-    const h = keys[i + 1]![0] - keys[i]![0], t = (x - keys[i]![0]) / h, u = 1 - t
-    return keys[i]![1] * (1 + 2 * t) * u * u + m[i]! * h * t * u * u + keys[i + 1]![1] * t * t * (3 - 2 * t) - m[i + 1]! * h * t * t * u
-  }
-}
-const level = curve(MELT.level), neck = curve(MELT.neck)
+export const level = curve(MELT.level), neck = curve(MELT.neck)
 /** 液膜を残液へ渡す時刻。ここから先の液は residue が描く */
 export const FILM_END = MELT.swap
 
@@ -494,6 +483,8 @@ export class Gather {
 export type MeltMesh = {
   body: SoftBody
   pos: Float32Array; nor: Float32Array; rest: Float32Array; index: Uint32Array
+  /** 消えた瞬間に融け合っていた面の、丸める前の位置と見えなさ */
+  raw?: Float32Array; seam?: Float32Array
   /** 液の縁を画素ごとに切るための [厚み。底だけが負, 高さ, 位置xz]。回転体にはない */
   lay?: Float32Array
   /** 三角形のうち、隣の断片との間の壁を除いた数。溶け合ったあとはここまでを描く */
@@ -540,9 +531,13 @@ type Film = {
   drops: MeltMesh | null
   /** 接触時の位置、丸い静止形状への差、マスの境目への差、動きの勢い */
   P: Float32Array; N: Float32Array; relax: Float32Array; fill: Float32Array; snug: Float32Array; drift: Float32Array
+  /** 隣とくっついていた分の張り出し。溶けて溝が埋まるにつれて抜ける */
+  weld: Float32Array | null
   node: Int32Array; top: Float32Array
   strands: Strand[]
 }
+/** 断片の表面と、その動かし方。weld は隣とくっついた形を着せ、着せる隣がなければ null を返す */
+export type Dress = { surf: Surface; skin: Skin; weld?: (pos: Float32Array, nor: Float32Array) => { pos: Float32Array; nor: Float32Array; seam: Float32Array } | null }
 
 /** 回転体 n 個ぶんの、静止形状と三角形 */
 export function lathe(n: number): [Float32Array, Uint32Array] {
@@ -646,7 +641,7 @@ export class Melt {
   readonly films: Film[] = []
   tick = 0
 
-  constructor(readonly pour: Pour, params: readonly number[], fine: boolean, eye: readonly [number, number], few: Few, skin: (body: SoftBody, parent?: readonly V3[]) => { surf: Surface; skin: Skin }, ready?: Draft | null) {
+  constructor(readonly pour: Pour, params: readonly number[], fine: boolean, eye: readonly [number, number], few: Few, skin: (body: SoftBody, parent?: readonly V3[]) => Dress, ready?: Draft | null) {
     const plan = planOf(pour), draft = ready?.key === draftKey(plan, params, fine) ? ready : new Draft(plan, params, fine, eye, few)
     this.sheets = draft.sheets
     pour.gone.forEach((g, i) => this.films.push(this.film(draft, i, g.body, skin(g.body, g.cells.length === g.parent.length ? undefined : g.parent))))
@@ -654,7 +649,7 @@ export class Melt {
 
   get done(): boolean { return this.pour.steps >= (MELT.end / RULES.tickHz) * 120 }
 
-  private film(draft: Draft, i: number, b: SoftBody, { surf, skin }: { surf: Surface; skin: Skin }): Film {
+  private film(draft: Draft, i: number, b: SoftBody, { surf, skin, weld }: Dress): Film {
     const { sheet, fine, node, top, still, fill, snug, index, outer, rest } = draft.still(i, surf, b)
     const mine = <T extends { region: number }>(l: T[]) => l.filter(q => q.region === i)
     const strands = mine(sheet.strands), parts = strands.length, len = still.length, verts = len / 3
@@ -663,10 +658,12 @@ export class Melt {
     // 前の刻みとの差を勢いとして残し、溶け始めで動きが急に止まらないようにする
     skin.update(0, 0, p0, n1); skin.update(1, 0, p1, n1)
     for (let k = 0; k < p0.length; k++) p0[k] = Math.max(-0.02, Math.min(0.02, p1[k]! - p0[k]!))
-    const P = wide(p1), N = wide(n1), drift = wide(p0), relax = new Float32Array(len)
+    const fused = weld?.(p1, n1) ?? null, P = wide(p1), N = wide(fused?.nor ?? n1), stuck = fused ? wide(fused.pos) : null
+    if (stuck) for (let k = 0; k < len; k++) stuck[k]! -= P[k]!
+    const drift = wide(p0), relax = new Float32Array(len)
     for (let k = 0; k < len; k++) relax[k] = still[k]! - P[k]!
     const blank = (n: number, rest: Float32Array, index: Uint32Array): MeltMesh => ({ body: b, pos: new Float32Array(n * 3), nor: new Float32Array(n * 3), rest, index, outer: index.length, shown: true })
-    return { sheet, mesh: { ...blank(verts, rest, index), lay: new Float32Array(verts * 4), outer }, drops: parts ? blank(parts * PART_VERTS, ...lathe(parts)) : null, verts, P, N, relax, fill, snug, drift, node, top, strands }
+    return { sheet, mesh: { ...blank(verts, rest, index), lay: new Float32Array(verts * 4), outer, ...(fused ? { raw: wide(surf.raw), seam: wide(fused.seam) } : {}) }, drops: parts ? blank(parts * PART_VERTS, ...lathe(parts)) : null, verts, P, N, relax, fill, snug, drift, weld: stuck, node, top, strands }
   }
 
   /** 描く時刻(tick)の形にする */
@@ -681,14 +678,15 @@ export class Melt {
   }
 
   private pourFilm(f: Film, t: number): void {
-    const { sheet: s, P, N, relax, fill, snug, drift, node, top, mesh, verts } = f, { pos, nor } = mesh, lay = mesh.lay!
+    const { sheet: s, P, N, relax, fill, snug, drift, weld, node, top, mesh, verts } = f, { pos, nor } = mesh, lay = mesh.lay!
     const rel = ease(2, 12, t), soon = ease(MELT.soften[0], MELT.soften[1], t), late = ease(MELT.soften[1] - 3, MELT.gather[1] + 3, t), calm = ease(0, 9, t), go = 6 * (1 - Math.exp(-t / 3)) * (1 - rel)
     const { bot, thick, dx, dz, bx, bz, tx, tz, y0, tall } = s
     for (let v = 0, k = 0; v < verts; v++, k += 3) {
       const o = node[v]!, full = mix(late, soon, snug[v]!)
-      const x = P[k]! + drift[k]! * go + relax[k]! * rel + fill[k]! * full
-      const y = P[k + 1]! + drift[k + 1]! * go + relax[k + 1]! * rel + fill[k + 1]! * full
-      const z = P[k + 2]! + drift[k + 2]! * go + relax[k + 2]! * rel + fill[k + 2]! * full
+      const g = weld ? 1 - full : 0
+      const x = P[k]! + drift[k]! * go + relax[k]! * rel + fill[k]! * full + (g && weld![k]! * g)
+      const y = P[k + 1]! + drift[k + 1]! * go + relax[k + 1]! * rel + fill[k + 1]! * full + (g && weld![k + 1]! * g)
+      const z = P[k + 2]! + drift[k + 2]! * go + relax[k + 2]! * rel + fill[k + 2]! * full + (g && weld![k + 2]! * g)
       const h = (y - y0) / tall
       // 底は支持面に粘りつき、上ほど大きく流れる。薄くなるにつれて、上下がそろって動く
       const slip = mix(Math.min(1, Math.max(0, h)) ** 0.7, 1, calm * 0.6), rise = s.top[o]! - bot[o]!

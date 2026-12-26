@@ -11,6 +11,8 @@
     "test": "vitest run",
     "e2e": "node scripts/e2e.mjs",
     "audio:cut": "node scripts/cut-audio.mjs",
+    "audio:slime": "node scripts/cut-slime.mjs",
+    "knead": "node scripts/knead.mjs",
     "bench": "node scripts/bench.mjs",
     "start:check": "node scripts/start.mjs",
     "shots": "node scripts/shots.mjs",

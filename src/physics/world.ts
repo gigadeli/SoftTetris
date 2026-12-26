@@ -6,7 +6,8 @@ import type { SoftBody } from './body'
 const pairMass = (a: SoftBody, b: SoftBody): number => (a.totalMass * b.totalMass) / (a.totalMass + b.totalMass) * 1.6
 
 /** 自由落下の先に見えている着地。音の出力が遅れる分だけ早く発音を予約するために使う */
-export type Landing = { body: BlobId; inSec: number; contact: Contact }
+/** again: 一度落ち着いた塊が、下を失って落ち直してきた */
+export type Landing = { body: BlobId; inSec: number; contact: Contact; again: boolean }
 
 export type Contact = {
   id: number
@@ -120,7 +121,7 @@ export class World {
       for (const [o, cs] of feet) if (cs.length > foot.length) { main = o; foot = cs }
       if (main === undefined) continue
       const n = foot.length, mid = (a: 0 | 2): number => foot.reduce((s, c) => s + c[a] + 0.5, 0) / n
-      out.push({ body: b.id, inSec, contact: {
+      out.push({ body: b.id, inSec, again: b.again, contact: {
         id: -b.id, pair: [b.id, main ? main.id : 'floor'], phase: 'begin', timeSec: this.time + inSec,
         point: [mid(0), foot[0]![1], mid(2)], normal: [0, 1, 0],
         approach: RULES.gravity * (b.t + inSec), area: n * 0.8, compression: 0, rebound: 0,

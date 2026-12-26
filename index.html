@@ -4,13 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#d9cbeb">
-<meta name="description" content="透明な箱の奥へゼリーを落とす、立体パズル">
+<meta name="description" content="透明な箱の奥へスライムを落とす、立体パズル">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M10 4h13a6 6 0 0 1 0 12h-4v7a5.500 5.500 0 0 1-11 0V8z' fill='%2320b8ae'/%3E%3C/svg%3E">
-<title>とろん</title>
+<meta name="application-name" content="スライムテトリス">
+<meta name="apple-mobile-web-app-title" content="スライムテトリス">
+<meta property="og:title" content="スライムテトリス">
+<meta property="og:site_name" content="スライムテトリス">
+<meta property="og:description" content="透明な箱の奥へスライムを落とす、立体パズル">
+<meta property="og:type" content="website">
+<title>スライムテトリス</title>
 <link rel="stylesheet" href="/src/app/style.css">
 </head>
 <body>
-<canvas id="view" aria-label="透明な箱とゼリー"></canvas>
+<canvas id="view" aria-label="透明な箱とスライム"></canvas>
 
 <header id="hud" hidden>
   <dl class="score">
@@ -43,8 +49,8 @@
 <p id="say" role="status" aria-live="polite"></p>
 
 <section id="start" class="sheet open">
-  <h1>とろん</h1>
-  <p>透明な箱の奥へ、ゼリーをひとつ。</p>
+  <h1>スライムテトリス</h1>
+  <p>透明な箱の奥へ、スライムをひとつ。</p>
   <button id="play" class="drop">はじめる</button>
   <small>ヘッドホンで聴くと、近くで鳴ります</small>
 </section>

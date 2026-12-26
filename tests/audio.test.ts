@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { landingsAhead, meltAhead } from '../src/app/ahead'
+import { landingsAhead, meltAhead, sounding } from '../src/app/ahead'
 import { JellyAudio } from '../src/audio/engine'
+import { SLIME } from '../src/tuning'
 import { board, type Play } from './scene'
 
 /** 時計を手で進める音声文脈。鳴らし始めと止めた時刻だけを残す */
@@ -73,11 +74,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(
  * 本番と同じ順で、盤面・柔体・音を1/120秒ずつ進める。描画は60 Hzぶん。
  * every は、音の時計が進んで見える間隔(1/120秒の何個分か)。描画1枚の間に何刻みもまとめて進むと、その間の時計は止まって見える
  */
-async function rig(id: string, o: { land?: number; melt?: number; old?: boolean; every?: number; shift?: number } = {}) {
-  const { land = 0.05, melt = 0.05, old = false, every = 1, shift = 0 } = o
+async function rig(id: string, o: { land?: number; melt?: number; old?: boolean; every?: number; shift?: number; classic?: boolean; miss?: RegExp } = {}) {
+  const { land = 0.05, melt = 0.05, old = false, every = 1, shift = 0, classic = false, miss } = o
   let n = shift
-  vi.stubGlobal('fetch', async (u: string) => ({ ok: !(old && /melt-\d|peel-detail/.test(u)), status: 404, arrayBuffer: async () => u }))
+  vi.stubGlobal('fetch', async (u: string) => ({ ok: !(old && /melt-\d|peel-detail/.test(u)) && !miss?.test(u), status: 404, arrayBuffer: async () => u }))
   const ctx = new FakeCtx(), a = new JellyAudio(() => ({ pan: 0, depth: 0 })), t: Play = board(id)
+  a.classic = classic
   await a.attach(ctx as unknown as OfflineAudioContext)
   const log: string[] = [], seed = () => (a as unknown as { seed: number }).seed
   const peel = (a as unknown as { peel: (...q: unknown[]) => void }).peel.bind(a)
@@ -88,7 +90,7 @@ async function rig(id: string, o: { land?: number; melt?: number; old?: boolean;
       if (!m.paused) {
         if (m.half === 0) { t.g.tick(); for (const e of t.g.drain()) { t.s.handle(e, t.g); if (e.type === 'clear') { m.clears.push(ctx.currentTime); a.dissolve(t.g.tickCount, e.wave.layers.length); log.push(`消去 ${seed()}`) } } t.s.follow(t.g.piece) }
         m.half ^= 1
-        a.feed(t.s.step())
+        sounding(a, t.s, true)
       }
       if (++n % every === 0) ctx.pass(every / 120)
       vi.advanceTimersByTime(1000 / 120)
@@ -272,10 +274,10 @@ describe('着地音の数と強さは、描画の細かさで変わらない', (
   })
 })
 
-describe('消去音の予約は、着地音の並びを変えない', () => {
+describe('以前の音: 消去音の予約は、着地音の並びを変えない', () => {
   for (const id of ['rear-corner', 'cascade'] as const) for (const old of [false, true]) it(`${id}${old ? ' 以前の消去音' : ''}: 予約を 0／50／160 ms 早めても、離れ際・次の着地・乱数が同じ`, async () => {
     const run = async (melt: number) => {
-      const m = await rig(id, { melt, old })
+      const m = await rig(id, { melt, old, classic: true })
       m.until(over(m))
       return { m, log: m.log, hits: m.a.stats.map(s => [s.takes, s.power, s.ctxSec]), seed: (m.a as unknown as { seed: number }).seed, lead: m.a.melts.map((s, i) => m.clears[i]! - s.ctxSec) }
     }
@@ -286,5 +288,181 @@ describe('消去音の予約は、着地音の並びを変えない', () => {
     for (const q of [b, c]) { expect(q.log).toEqual(a.log); expect(q.hits).toEqual(a.hits); expect(q.seed).toBe(a.seed) }
     if (!old) { for (const v of b.lead) expect(v).toBeCloseTo(0.05, 1); for (const v of c.lead) expect(v).toBeGreaterThan(0.1) }
     else for (const q of [a, b, c]) for (const v of q.lead) expect(v).toBe(0)      // 以前の音は、以前と同じく画面で消えた瞬間に鳴る
+  })
+})
+
+/** 物理の時計で見た、鳴ったものの一覧。先回りの分だけ変わる音声時刻は含めない */
+const sung = (m: Rig) => ({
+  main: m.a.stats.filter(s => s.id >= 0).map(s => [s.contactSec!.toFixed(4), s.name, s.power.toFixed(4), s.detail ?? '']).sort((p, q) => p.join().localeCompare(q.join())),
+  fine: m.a.fines.map(f => [f.sec.toFixed(4), f.kind, f.name, f.pair.join()]), melt: m.a.melts.map(q => q.take),
+})
+const names = (m: Rig): string[] => m.a.stats.filter(s => s.power > 0.12).map(s => s.name!)
+/** 着地の予定を直接渡す。at 秒に、body が point へ着く */
+const landing = (body: number, at: number, now: number, o: { point?: [number, number, number]; approach?: number; pair?: number | 'floor'; area?: number; again?: boolean } = {}) => {
+  const { point = [1.5, 1, 1.5], approach = 9, pair = 1, area = 0.8, again = false } = o
+  return { body, inSec: at - now, again, contact: { id: -body, pair: [body, pair] as const, phase: 'begin' as const, timeSec: at, point, normal: [0, 1, 0] as const, approach, area, compression: 0, rebound: 0, mass: 3 } }
+}
+async function bare(miss?: RegExp) {
+  vi.stubGlobal('fetch', async (u: string) => ({ ok: !miss?.test(u), status: 404, arrayBuffer: async () => u }))
+  const ctx = new FakeCtx(), a = new JellyAudio(() => ({ pan: 0, depth: 0 }))
+  await a.attach(ctx as unknown as OfflineAudioContext)
+  let id = 100
+  const m = {
+    ctx, a, sec: 0,
+    /** 何も起きないまま進める */
+    pass(sec: number): void { for (let i = 0; i < Math.round(sec * 120); i++) { m.sec += 1 / 120; ctx.pass(1 / 120); vi.advanceTimersByTime(1000 / 120); a.plan([], m.sec); a.feed([]) } },
+    /** 予定した着地が、そのとおり起きて、一度沈んで戻る */
+    hit(o: Parameters<typeof landing>[3] & { lead?: number; body?: number } = {}): void {
+      const body = o.body ?? 9, at = m.sec + 0.2, l = landing(body, at, m.sec, o), touch = id++
+      a.plan([l], m.sec)
+      if (o.lead) a.lead(o.lead, 1)
+      m.pass(0.2)
+      const c = { ...l.contact, id: touch, timeSec: at }
+      a.feed([c])
+      for (let i = 1; i <= 24; i++) { m.pass(1 / 120); a.feed([{ ...c, phase: 'persist', timeSec: m.sec, approach: 0, compression: i < 8 ? i / 40 : Math.max(0, (16 - i) / 40), rebound: i < 8 ? 0 : 2 }]) }
+      a.feed([{ ...c, phase: 'end', timeSec: m.sec }])
+      m.pass(0.7)
+    },
+  }
+  return m
+}
+
+describe('スライムの鳴り分け', () => {
+  for (const id of ['rear-corner', 'bridge', 'two-at-once', 'cascade'] as const) it(`${id}: 先回り 0・50・100・160 ms と 120・60・30 fps で、同じ素材・強さ・細部・融け合いの音が鳴る`, async () => {
+    const run = async (land: number, every: number) => { const m = await rig(id, { land, melt: land, every }); m.until(over(m)); for (let i = 0; i < 120; i++) m.step(); return sung(m) }
+    const base = await run(0, 1)
+    expect(base.main.length).toBeGreaterThan(0)
+    for (const [land, every] of [[0.05, 1], [0.1, 1], [0.16, 2], [0, 4], [0.05, 4], [0.1, 4]] as const) expect(await run(land, every), `先回り${land * 1000} ms ${120 / every} fps`).toEqual(base)
+  })
+
+  it('強さの段をまたいでも、直前の2つと同じ主音は続かない', async () => {
+    const m = await bare()
+    for (let i = 0; i < 40; i++) m.hit({ approach: [4, 7, 9, 13][(i * 7) % 4]! })
+    const heard = m.a.stats.map(s => s.name!)
+    expect(heard.length).toBe(40)
+    heard.forEach((n, i) => { if (i) expect(heard.slice(Math.max(0, i - 2), i), `${i}回目`).not.toContain(n) })
+    for (const pool of [SLIME.light, SLIME.mid, SLIME.full, SLIME.heavy]) expect(new Set(pool.map(t => t[0])).size).toBeGreaterThanOrEqual(4)
+  })
+
+  it('細部は一つの着地に多くて一つで、主音だけの回が残り、床では鳴らない', async () => {
+    const m = await bare()
+    for (let i = 0; i < 40; i++) m.hit()
+    expect(m.a.stats.length).toBe(40)
+    const with_ = m.a.stats.filter(s => s.detail).length
+    expect(m.a.fines.length).toBe(with_)
+    expect(with_).toBeGreaterThan(12); expect(with_).toBeLessThan(36)
+    expect(new Set(m.a.fines.map(f => f.kind)).size).toBeGreaterThanOrEqual(3)
+    expect(m.a.fines.some(f => f.kind === 'crush')).toBe(false)
+    const n = m.a.fines.length
+    for (let i = 0; i < 12; i++) m.hit({ pair: 'floor' })
+    expect(m.a.fines.length).toBe(n)
+  })
+
+  it('粒の集まりは、落ち直した塊が広く着いたときだけ選ばれる', async () => {
+    const m = await bare(), crush = () => m.a.fines.filter(f => f.kind === 'crush').length
+    for (let i = 0; i < 20; i++) m.hit({ area: 2.4 })
+    expect(crush()).toBe(0)
+    for (let i = 0; i < 20; i++) m.hit({ area: 0.8, again: true })
+    expect(crush()).toBe(0)
+    for (let i = 0; i < 20; i++) m.hit({ area: 2.4, again: true })
+    expect(crush()).toBeGreaterThan(5); expect(crush()).toBeLessThan(18)
+  })
+
+  for (const lead of [0, 0.1]) it(`先回り${lead * 1000} ms: 予定より前の別の接触は、予定に消されずに鳴り、着地も一度だけ鳴る`, async () => {
+    const m = await bare(), at = 0.2, main = landing(9, at, 0)
+    m.a.plan([main], 0); if (lead) m.a.lead(lead, 1)
+    m.pass(0.05)
+    // 別の組が、離れた時刻にぶつかる
+    m.a.feed([{ ...main.contact, id: 50, pair: [3, 4], timeSec: m.sec, approach: 8 }])
+    m.pass(at - 0.05)
+    m.a.feed([{ ...main.contact, id: 51, timeSec: at }])
+    m.pass(0.02)
+    expect(m.a.stats.filter(s => s.id >= 0).map(s => s.id).sort()).toEqual([50, 51])
+    expect(m.a.stats.length).toBe(2)
+  })
+
+  it('着く前に横をかすめても、着地の予定を取り違えない', async () => {
+    const m = await bare(), main = landing(9, 0.2, 0)
+    m.a.plan([main], 0); m.a.lead(0.05, 1); m.pass(0.175)
+    m.a.feed([{ ...main.contact, id: 60, pair: [9, 7], normal: [1, 0, 0], timeSec: m.sec, approach: 1.2 }])
+    m.pass(0.025)
+    m.a.feed([{ ...main.contact, id: 61, timeSec: 0.2 }])
+    expect(m.a.stats.map(s => s.id)).toEqual([61])
+  })
+
+  for (const id of ['rear-corner', 'two-at-once', 'raised-foot'] as const) it(`${id}: 着く直前に角へ触れても、一回の着地は一音`, async () => {
+    const m = await rig(id, { land: 0.05 })
+    m.until(over(m))
+    const main = m.a.stats.filter(s => s.power > 0.12).map(s => s.contactSec!)
+    main.forEach((t, i) => { if (i) expect(t - main[i - 1]!).toBeGreaterThan(0.1) })
+    expect(main.length).toBeGreaterThan(0)
+  })
+
+  it('着く予定が外れたら静かに引き、後から来た接触は別に鳴る', async () => {
+    const m = await bare(), main = landing(9, 0.2, 0)
+    m.a.plan([main], 0); m.a.lead(0.05, 1); m.pass(0.3)
+    expect(m.a.voiceCount).toBe(0)
+    m.a.feed([{ ...main.contact, id: 70, timeSec: m.sec }])
+    expect(m.a.stats.map(s => s.id)).toEqual([-9, 70])
+  })
+
+  it('予約した着地の途中で止めて戻すと、同じ素材で一度だけ鳴り直す', async () => {
+    const plain = await rig('rear-corner', { land: 0.1 }); plain.until(over(plain))
+    const m = await rig('rear-corner', { land: 0.1 }), plans = () => (m.a as unknown as { plans: { voice: unknown }[] }).plans
+    m.until(() => plans().some(p => p.voice))
+    const first = m.a.stats.at(-1)!
+    m.pause(250); m.resume(); m.until(over(m))
+    expect(first.contactSec).toBeUndefined()
+    expect(sung(m).main).toEqual(sung(plain).main)
+    expect(m.a.stats.filter(s => s.id >= 0 && s.name === first.name && s.power === first.power).length).toBe(1)
+  })
+
+  it('やり直すと、予定も、離れた記憶も、鳴っていた細部も残らない', async () => {
+    const m = await rig('cascade')
+    m.until(() => m.clears.length === 1); m.a.touch([{ kind: 'part', pair: [1, 2], timeSec: 0, point: [1, 1, 1], length: 0.1, faces: 1, strength: 1 }])
+    m.a.reset()
+    const q = m.a as unknown as { plans: unknown[]; torn: Map<number, number>; voices: Map<number, unknown> }
+    expect([q.plans.length, q.torn.size, q.voices.size]).toEqual([0, 0, 0])
+  })
+
+  it('触れ続けて止まっている間は、何分たっても音源が増えない', async () => {
+    const m = await rig('bridge')
+    m.until(over(m)); for (let i = 0; i < 360; i++) m.step()
+    const n = m.ctx.sources.length
+    for (let i = 0; i < 120 * 60; i++) m.step()
+    expect(m.ctx.sources.length).toBe(n); expect(m.a.voiceCount).toBe(0)
+    expect((m.a as unknown as { sticking: unknown[] }).sticking.length).toBe(0)
+  }, 30000)
+
+  it('続けて何度ずれても、擦れは間を空け、なじんだ面が切れたときだけ糸の音が鳴る', async () => {
+    const m = await bare(), e = { pair: [1, 2] as const, point: [1, 1, 1] as const, length: 0.06, faces: 1 }
+    for (let i = 0; i < 60; i++) { m.pass(1 / 60); m.a.touch([{ ...e, kind: 'slip', timeSec: m.sec, strength: 0.8 }]) }
+    expect(m.a.fines.length).toBeLessThanOrEqual(3)
+    const n = m.a.fines.length
+    m.pass(1); m.a.touch([{ ...e, kind: 'snap', timeSec: m.sec, strength: 0.1 }]); expect(m.a.fines.length).toBe(n)
+    // 同じときに三か所で切れても一音
+    m.a.touch([0, 1, 2].map(i => ({ ...e, pair: [1, i + 2] as const, kind: 'snap' as const, timeSec: m.sec, strength: 0.9 })))
+    expect(m.a.fines.slice(n).map(f => f.kind)).toEqual(['snap'])
+  })
+
+  it('溶ける音が前に出ている間は、細部を足さない', async () => {
+    const m = await bare(), e = { pair: [1, 2] as const, point: [1, 1, 1] as const, length: 0.6, faces: 1, kind: 'snap' as const, strength: 1 }
+    m.pass(0.1); m.a.dissolve(1, 1); m.pass(0.3); m.a.touch([{ ...e, timeSec: m.sec }])
+    expect(m.a.fines).toEqual([])
+    m.pass(0.3); m.a.touch([{ ...e, timeSec: m.sec }])
+    expect(m.a.fines.length).toBe(1)
+  })
+
+  it('新しい録音が読めなければ、以前の実音と離れ際だけで続く', async () => {
+    const m = await rig('cascade', { miss: /(hit|stick|bubble|rub|snap|crush)-\d/ })
+    m.until(over(m))
+    expect(names(m).length).toBeGreaterThan(1); for (const n of names(m)) expect('abcde').toContain(n)
+    expect(m.ctx.melts().length).toBe(2)
+  })
+
+  it('以前の音へ切り替えると、新しい素材は一つも鳴らない', async () => {
+    const m = await rig('cascade', { classic: true })
+    m.until(over(m))
+    expect(m.ctx.sources.some(s => /(hit|stick|bubble|rub|snap|crush)-\d/.test(s.url))).toBe(false); expect(m.a.fines).toEqual([])
   })
 })

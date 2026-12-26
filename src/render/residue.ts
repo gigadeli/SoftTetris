@@ -94,8 +94,13 @@ export class Residue {
 
   constructor(quality: Pick<Quality, 'pool' | 'drips'>) { this.setQuality(quality) }
   setQuality(q: Pick<Quality, 'pool' | 'drips'>): void {
-    if (q.pool !== this.res) for (const l of this.levels) { l.mesh = null; l.bedKey = l.maskKey = '' }
+    const other = q.pool !== this.res
     this.res = q.pool; this.maxDrops = q.drips * 2
+    if (!other) return
+    // 細かさの違う地図を混ぜて読まないよう、支えの形もその場で作り直す。止まっている間に替えても、次の描画から正しい
+    for (const l of this.levels) { l.mesh = null; l.bed = null; l.bedKey = l.maskKey = '' }
+    this.layout = ''
+    if (this.busy) this.survey()
   }
 
   /** 液面のうねりの時計。物理の刻みで数え、止めれば止まる */

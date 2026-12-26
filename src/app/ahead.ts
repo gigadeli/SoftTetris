@@ -1,14 +1,25 @@
 import type { JellyAudio } from '../audio/engine'
 import type { Game } from '../game/game'
-import { PHYS } from '../tuning'
+import { PHYS, SLIME } from '../tuning'
+import type { Contact } from '../physics/world'
 import type { Stage } from './stage'
 
 /** 1フレーム分の取りこぼしがないよう、先回りより少し先まで見る */
 const reach = (lead: number, frameSec: number): number => lead + Math.max(0.02, frameSec * 1.5)
 
-/** 見えている着地の音を、出力の遅れの分だけ先に予約する */
+/** 物理の1刻みを進め、起きたことを音にする。聞かせないときも、面の動きの記録は溜めない */
+export function sounding(audio: JellyAudio, stage: Stage, on: boolean): Contact[] {
+  const c = stage.step(), bonds = stage.bonds.drain()
+  // 接触のない刻みも渡す。予約だけして触れなかった声を、時間で引き取るため
+  if (on) { if (!audio.classic) audio.plan(stage.world.soon(SLIME.plan), stage.world.time); audio.feed(c); audio.touch(bonds) }
+  return c
+}
+
+/** 見えている着地の音を、出力の遅れの分だけ先に鳴らし始める */
 export function landingsAhead(audio: JellyAudio, stage: Stage, lead: number, frameSec: number): void {
-  if (lead > 0) audio.expect(stage.world.soon(reach(lead, frameSec)), lead)
+  if (lead <= 0) return
+  if (!audio.classic) audio.lead(lead, reach(lead, frameSec))
+  else audio.expect(stage.world.soon(reach(lead, frameSec)), lead)
 }
 
 /** 次の消去の音も同じだけ先に予約する。half は、次の120 Hzの刻みがルールを進めない側か。毎フレーム呼んでよい */

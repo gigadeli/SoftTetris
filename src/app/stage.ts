@@ -2,6 +2,7 @@ import type { Game, GameEvent, Piece } from '../game/game'
 import { SHAPES } from '../game/shapes'
 import { cellKey, type BlobId, type V3 } from '../game/types'
 import { SoftBody, matToQuat } from '../physics/body'
+import { Bonds } from '../physics/bonds'
 import { World, type Contact } from '../physics/world'
 import type { Pour } from '../render/melt'
 import type { GuideCell, GuideMark, JellyRenderer } from '../render/renderer'
@@ -12,18 +13,21 @@ const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは�
 /** 盤面の出来事を柔体と表示へ伝える。ルールの結果には一切影響しない。 */
 export class Stage {
   readonly world = new World()
+  /** 触れ続けている面の経過。描画と音が同じものを読む */
+  readonly bonds = new Bonds()
   /** いま溶けている層。1回の消去につき一つで、放す時刻はルールが、糸まで片付く時刻は刻みの数が決める */
   private melt: Pour | null = null
   private nextGhost = GHOST
   private held: BlobId | null = null
 
   constructor(private view: JellyRenderer) {
+    view.bonds = this.bonds
     // よく出る形を開始画面のうちに一つずつ用意し、出現時の引っかかりを避ける
     for (const s of Object.values(SHAPES)) this.shapes.push(() => view.prepare(s))
     this.shapes.push(() => { this.shapes.push(...(view.rehearse() ?? [])) })
   }
 
-  reset(): void { this.warm = []; this.world.clear(); this.view.clear(); this.melt = null; this.held = null }
+  reset(): void { this.warm = []; this.world.clear(); this.bonds.clear(); this.view.clear(); this.melt = null; this.held = null }
 
   /** 溶ける演出を片付ける。支えの体も、残っていれば外す。残液は描画の側に残り、波ごとの寿命で消える */
   private dry(): void {
@@ -130,6 +134,7 @@ export class Stage {
           }
           left.push({ body: b, cells: f.from })
         }
+        this.bonds.cut(gone, left)
         for (const id of cut.keys()) { world.remove(id); view.drop(id) }
         for (const g of gone) world.add(g.body)
         for (const [b, parent] of made) { world.add(b); view.add(b, b.cells.length === parent.length ? undefined : parent) }
@@ -145,7 +150,7 @@ export class Stage {
         world.wakeAll()
         for (const f of e.wave.fragments) {
           const b = world.bodies.get(f.id)
-          if (b && f.drop > 0) b.drop(b.aimPos[1] - f.drop)
+          if (b && f.drop > 0) { b.drop(b.aimPos[1] - f.drop); b.again = true }
           else if (b) b.t = Math.min(b.t, 0.3)
         }
         // 連鎖するなら、落ちている間に次の下ごしらえを始める
@@ -158,6 +163,7 @@ export class Stage {
   /** 柔体を120 Hzの1刻みだけ進め、起きた接触を返す */
   step(): Contact[] {
     this.world.step()
+    this.bonds.step(this.world.bodies.values(), this.world.time)
     if (this.melt && ++this.melt.steps >= (MELT.end * PHYS.hz) / RULES.tickHz) this.dry()
     this.view.ooze(this.world.bodies.values())
     const c = this.world.drain()

@@ -202,6 +202,8 @@ export class SoftBody {
   press = 0
   /** この落下の着地をもう知らせたか */
   foretold = false
+  /** 一度落ち着いてから、下を失って落ち直しているか */
+  again = false
   comV = [0, 0, 0]
   // 姿勢: goal = R (X − pivot) + pos
   readonly pivot: V3
@@ -311,6 +313,13 @@ export class SoftBody {
     this.aimPos = [this.aimPos[0], toY, this.aimPos[2]]
     this.fallFrom = this.pos[1]; this.fallTo = toY; this.foretold = false
     this.enter('fall')
+  }
+
+  /** 目標の姿勢の回転行列(行優先)。軸に平行なので、成分は 0 か ±1 */
+  aimAxes(): number[] {
+    const m = new Float64Array(9)
+    quatToMat(this.aimQ, m)
+    return Array.from(m, Math.round)
   }
 
   /** 目標の姿勢で占めるマス */

@@ -4,6 +4,7 @@
   background: rgba(255, 255, 255, .8); border-radius: 12px; padding: 12px 14px; width: 268px; white-space: pre-wrap;
 }
 #lab label { display: flex; justify-content: space-between; align-items: center; }
+#lage button { padding: 2px 7px; margin: 4px 4px 0 0; border-radius: 8px; background: #fff; }
 #toybar {
   position: fixed; z-index: 2; left: 50%; transform: translateX(-50%);
   bottom: max(18px, env(safe-area-inset-bottom)); display: flex; align-items: stretch; gap: 14px;

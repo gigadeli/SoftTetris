@@ -1,29 +1,44 @@
 import * as THREE from 'three'
 import type { BlobId, V3 } from '../game/types'
 import { SoftBody } from '../physics/body'
+import { Bonds } from '../physics/bonds'
 import type { Contact } from '../physics/world'
 import { buildSurface, field, ISO, type Surface } from '../physics/shape'
 import { Skin } from '../physics/skin'
-import { CAMERA, JELLIES, LOOK, MELT, QUALITY, RULES, type Quality, type QualityName } from '../tuning'
+import { CAMERA, FUSE, JELLIES, LOOK, MELT, QUALITY, PHYS, RULES, type Quality, type QualityName } from '../tuning'
+import { Blend } from './blend'
 import { CameraRig } from './camera'
 import { Dents } from './dents'
 import * as G from './glsl'
-import { density, Draft, FILM_END, lathe, Melt, settling, drying, softness, staining, type Plan, type Pose, type MeltMesh, type Pour } from './melt'
+import { density, Draft, FILM_END, lathe, level, Melt, settling, drying, softness, staining, type Plan, type Pose, type MeltMesh, type Pour } from './melt'
 import { LEVELS, Residue, type PoolMesh } from './residue'
 import type { Field } from './liquid'
+import { draw, strands } from './thread'
+import { Weld } from './weld'
 
 const MAX_BLOBS = 128
+/** 塊ごとの値を並べる段数。中身は SHADE_FRAG の uBlobs にある */
+const ROWS = 5
 const VOL = { x: 18, y: 33, z: 18, res: 3 }
 
 type View = {
   body: SoftBody; slot: number; mesh: THREE.Mesh; skin: Skin
   pos: Float32Array; nor: Float32Array
+  surf: Surface
+  /** もとの面が、このフレームで動いたか */
+  fresh: boolean
   morph: number; still: boolean; fade: number; aim: number
   /** ならした接触の潰れ */
   press: number
   /** くぼみのたわみに乗る割合。構え中は0、着地で1 */
   sunk: number
+  /** 隣の色が入っているか、切り分けられたばかりか */
+  mixed: boolean
   bubbles: { idx: Int32Array; w: Float64Array; size: Float32Array }
+  /** 触れ続けている隣とのつなぎ目 */
+  weld: Weld | null
+  /** 張り終えたつなぎ目の組み合わせ */
+  bound: string
 }
 /** 溶けている断片ひとつ。ふつうの塊と同じ深度・光の描画に、別の形で加わる */
 type Puddle = { mesh: THREE.Mesh; slot: number; id: number; data: MeltMesh; sheet: Melt['sheets'][number]; fade: number; film: boolean; bubbles: View['bubbles'] | null }
@@ -70,6 +85,14 @@ export class JellyRenderer {
   private poolTex: THREE.DataArrayTexture
   private fieldTex: THREE.DataArrayTexture
   private dents = new Dents()
+  /** 触れ続けている面の経過。舞台が持つものを読むだけ */
+  bonds = new Bonds()
+  private bondStamp = -1
+  private blend = new Blend(QUALITY.high.dye, QUALITY.high.veins)
+  private threads: Bead[] = []
+  private unbound = new Set<View>()
+  /** 切り分けられて消えたばかりの塊が着ていた、つなぎ目の形。セルの並びで引く */
+  private shed = new Map<readonly V3[], Weld>()
   private freeSlots = Array.from({ length: MAX_BLOBS - 1 }, (_, i) => MAX_BLOBS - 1 - i)
   private jelly = new THREE.Scene()
   private caseScene = new THREE.Scene()
@@ -85,7 +108,7 @@ export class JellyRenderer {
   private back: THREE.WebGLRenderTarget[] = []
   private ping: THREE.WebGLRenderTarget[] = []
   private rtTone!: THREE.WebGLRenderTarget
-  private blobData = new Float32Array(MAX_BLOBS * 3 * 4)
+  private blobData = new Float32Array(MAX_BLOBS * ROWS * 4)
   private blobTex: THREE.DataTexture
   private volF = new Float32Array(VOL.x * VOL.y * VOL.z * 4)
   private volB = new Uint8Array(VOL.x * VOL.y * VOL.z * 4)
@@ -107,7 +130,7 @@ export class JellyRenderer {
     if (!this.gl.extensions.has('EXT_color_buffer_float') && !this.gl.extensions.has('EXT_color_buffer_half_float'))
       throw new Error('この端末では浮動小数の描画バッファを使えません')
 
-    this.blobTex = new THREE.DataTexture(this.blobData, MAX_BLOBS, 3, THREE.RGBAFormat, THREE.FloatType)
+    this.blobTex = new THREE.DataTexture(this.blobData, MAX_BLOBS, ROWS, THREE.RGBAFormat, THREE.FloatType)
     this.volTex = new THREE.Data3DTexture(this.volB, VOL.x, VOL.y, VOL.z)
     this.volTex.format = THREE.RGBAFormat
     this.volTex.minFilter = this.volTex.magFilter = THREE.LinearFilter
@@ -142,7 +165,7 @@ export class JellyRenderer {
       light: make(G.LIGHTMAP_VERT, G.LIGHTMAP_FRAG, { uAbsorb: u(new THREE.Vector3()), uFade: u(1), uSink: u(0), uSpan: u(1), uDense: u(1), uStain: u(1), uPool: u(this.poolTex), ...rim() }, {
         side: THREE.DoubleSide, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
       }),
-      shade: make(G.FULLSCREEN_VERT, G.SHADE_FRAG, { uFront: u(null), uBack: u(null), uBehind: u(null), uBlobs: u(this.blobTex), uPool: u(this.poolTex), uMarch: u(5), uLightSteps: u(4), uTouch: u(0) }, { blending: THREE.NoBlending }),
+      shade: make(G.FULLSCREEN_VERT, G.SHADE_FRAG, { uFront: u(null), uBack: u(null), uBehind: u(null), uFrontN: u(null), uBackN: u(null), uBehindN: u(null), uNext: u(0), uTop: u(0), uBlobs: u(this.blobTex), uPool: u(this.poolTex), uMixA: u(this.blend.absorb), uMixS: u(this.blend.scatter), uMarch: u(5), uLightSteps: u(4), uTouch: u(0) }, { blending: THREE.NoBlending }),
       bubble: make(G.BUBBLE_VERT, G.BUBBLE_FRAG, { uFront: u(null) }, over),
       glass: make(G.CASE_VERT, G.CASE_FRAG, { uFrontSide: u(0), uFront: u(null), uEye: u(new THREE.Vector2()), uTop: u(6.15), uBehind: u(null) }, { ...over, side: THREE.DoubleSide }),
       guide: make(G.GUIDE_VERT, G.GUIDE_FRAG, { uFront: u(null), uDigits: u(digitTexture()), uTint: u(new THREE.Vector3(1, 1, 1)), uTime: u(0), uShow: u(0), uValid: u(1) }, { ...over, side: THREE.DoubleSide }),
@@ -190,19 +213,26 @@ export class JellyRenderer {
     this.common.uLightMap!.value = this.rtLight.texture
     this.mat.shade.uniforms.uMarch!.value = this.quality.march
     this.mat.shade.uniforms.uLightSteps!.value = this.quality.lightSteps
-    if (this.quality.pool !== this.residue.res) {
-      this.residue.setQuality(this.quality)
-      for (const y of [...this.pools.keys()]) this.dropPool(y)
-      this.poolTex.dispose(); this.fieldTex.dispose()
-      this.mat.shade.uniforms.uPool!.value = this.poolTex = poolTexture(this.quality.pool)
-      this.fieldTex = fieldTexture(this.quality.pool)
-      for (const m of [this.mat.gbuf, this.mat.gback, this.mat.light]) m.uniforms.uField!.value = this.fieldTex
-      this.mat.light.uniforms.uPool!.value = this.poolTex
-    } else this.residue.setQuality(this.quality)
+    this.fitPool()
     for (const m of [this.mat.gbuf, this.mat.gback]) m.uniforms.uSeek!.value = this.quality.seek
     this.poolKey = ''
+    if (this.blend.setQuality(this.quality.dye, this.quality.veins)) { this.mat.shade.uniforms.uMixA!.value = this.blend.absorb; this.mat.shade.uniforms.uMixS!.value = this.blend.scatter }
     if (remesh) for (const v of [...this.views.values()]) { this.drop(v.body.id); this.add(v.body) }
     this.w = 0
+  }
+
+  /** 残液の地図の細かさをそろえる。溶けている液膜は前の細かさで作ってあるので、渡し終えるまで替えない */
+  private fitPool(): void {
+    if (this.quality.pool === this.residue.res) { this.residue.setQuality(this.quality); return }
+    if (this.flows.length) return
+    this.residue.setQuality(this.quality)
+    for (const y of [...this.pools.keys()]) this.dropPool(y)
+    this.poolTex.dispose(); this.fieldTex.dispose()
+    this.mat.shade.uniforms.uPool!.value = this.poolTex = poolTexture(this.quality.pool)
+    this.fieldTex = fieldTexture(this.quality.pool)
+    for (const m of [this.mat.gbuf, this.mat.gback, this.mat.light]) m.uniforms.uField!.value = this.fieldTex
+    this.mat.light.uniforms.uPool!.value = this.poolTex
+    this.poolKey = ''
   }
 
   resize(w: number, h: number, dpr: number): void {
@@ -222,7 +252,7 @@ export class JellyRenderer {
     this.front = Array.from({ length: this.quality.layers }, g)
     this.back = Array.from({ length: this.quality.layers }, g)
     for (const r of [...this.front, ...this.back]) this.gl.initRenderTarget(r)
-    this.ping = [0, 1].map(() => new THREE.WebGLRenderTarget(iw, ih, {
+    this.ping = [0, 1, 2].map(() => new THREE.WebGLRenderTarget(iw, ih, {
       type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false,
       minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true,
     }))
@@ -261,30 +291,36 @@ export class JellyRenderer {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3).setUsage(THREE.DynamicDrawUsage))
     geo.setAttribute('rest', new THREE.BufferAttribute(surf.pos, 3))
+    geo.setAttribute('raw', new THREE.BufferAttribute(surf.raw, 3))
     geo.setIndex(new THREE.BufferAttribute(surf.index, 1))
     const slot = this.takeSlot()
     const mesh = new THREE.Mesh(geo, this.mat.gbuf)
     mesh.frustumCulled = false
     const view: View = {
-      body, slot, mesh, skin, pos, nor, morph: parentCells ? 0 : 1, still: false, fade: 1, aim: 1, press: body.press, sunk: landed(body),
-      bubbles: makeBubbles(body, slot),
+      body, slot, mesh, skin, surf, pos, nor, fresh: true, morph: parentCells ? 0 : 1, still: false, fade: 1, aim: 1, press: body.press, sunk: landed(body),
+      bubbles: makeBubbles(body, slot), weld: null, mixed: false, bound: '',
     }
     mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, body.color, view.sunk, view.fade, 1)
     this.jelly.add(mesh)
     this.views.set(body.id, view)
+    const worn = parentCells && this.shed.get(parentCells)
+    if (worn) { this.wear(view); view.weld!.inherit(worn) }
+    this.bondStamp = -1
     this.volDirty = true
   }
 
   drop(id: BlobId): void {
     const v = this.views.get(id)
     if (!v) return
+    if (v.weld) this.shed.set(v.body.cells, v.weld)
+    this.unbound.delete(v)
     this.jelly.remove(v.mesh)
     v.mesh.geometry.dispose()
     this.freeSlots.push(v.slot)
     this.views.delete(id)
     this.volDirty = true
   }
-  clear(): void { this.draft = null; for (const id of [...this.views.keys()]) this.drop(id); this.dry(); this.residue.clear(); this.poolKey = '片付け'; this.syncPools(1); this.dents.clear() }
+  clear(): void { this.draft = null; for (const id of [...this.views.keys()]) this.drop(id); this.dry(); this.residue.clear(); this.poolKey = '片付け'; this.syncPools(1); this.dents.clear(); this.blend.clear(); this.syncThreads(1); this.bondStamp = -1 }
 
   /** 表示の濃さ。手前を遮る塊や、消える塊を薄くする */
   setFade(id: BlobId, aim: number, now = false): void {
@@ -327,14 +363,24 @@ export class JellyRenderer {
   pour(p: Pour): void {
     const melt = new Melt(p, LOOK.faceParams[this.quality.mesh], this.quality.fineMelt, this.eye(), this.quality, (body, parent) => {
       const { surf, key } = surfaceFor(body.cells, parent, this.quality.mesh)
-      return { surf, skin: new Skin(body, surf, key) }
+      return {
+        surf, skin: new Skin(body, surf, key), weld: (pos, nor) => {
+          const worn = this.shed.get(p.gone.find(g => g.body === body)!.parent)
+          if (!worn) return null
+          const w = new Weld(body, surf, pos, nor), out = { pos: pos.slice(), nor: nor.slice(), seam: w.seam }
+          w.inherit(worn); w.update(0, true, 1, out.pos, out.nor)
+          return out
+        },
+      }
     }, this.draft)
+    this.blend.freeze(p.gone.flatMap(g => g.cells))
     this.draft = null
     const parts = melt.films.flatMap(f => (f.drops ? [[f, f.mesh], [f, f.drops]] as const : [[f, f.mesh]] as const)).map(([{ sheet, mesh: film }, data]): Puddle => {
       const geo = new THREE.BufferGeometry(), slot = this.takeSlot()
       for (const [name, a, k] of [['position', data.pos, 3], ['normal', data.nor, 3], ...(data.lay ? [['lay', data.lay, 4] as const] : [])] as const)
         geo.setAttribute(name, new THREE.BufferAttribute(a, k).setUsage(THREE.DynamicDrawUsage))
       geo.setAttribute('rest', new THREE.BufferAttribute(data.rest, 3))
+      if (data.raw) { geo.setAttribute('raw', new THREE.BufferAttribute(data.raw, 3)); geo.setAttribute('seam', new THREE.BufferAttribute(data.seam!, 3)) }
       geo.setIndex(new THREE.BufferAttribute(data.index, 1))
       const mesh = new THREE.Mesh(geo, this.mat.gbuf), part: Puddle = { mesh, slot, id: slot, data, sheet, fade: 1, film: data === film, bubbles: data === film && this.quality.bubbles ? makeBubbles(data.body, slot) : null }
       mesh.frustumCulled = false
@@ -358,13 +404,15 @@ export class JellyRenderer {
   dry(): void {
     for (const f of this.flows) for (const p of f.parts) { this.jelly.remove(p.mesh); p.mesh.geometry.dispose(); this.freeSlots.push(p.slot) }
     this.flows = []
+    this.fitPool()
+    this.blend.thaw()
     this.dents.freeze([])
     this.volDirty = true
   }
 
   /** 溶けている断片の形・色・気泡を、この時刻に合わせる */
   private syncFlow(f: Flow, alpha: number, bubbles: number, bp: THREE.BufferAttribute, bs: THREE.BufferAttribute, bb: THREE.BufferAttribute, bk: THREE.BufferAttribute): number {
-    const { melt, parts } = f, t = Math.max(0, ((melt.pour.steps - 1 + alpha) * RULES.tickHz) / 120), fresh = t !== f.shown
+    const { melt, parts } = f, t = flowTime(f, alpha), fresh = t !== f.shown
     if (fresh) {
       melt.update(t); f.shown = t; this.volDirty = true
       if (t < FILM_END && settling(t) > 0) for (const s of melt.sheets) { this.paint(this.residue.dye(s.gather, s.y0, t), s.y0, s.field) }
@@ -381,6 +429,8 @@ export class JellyRenderer {
       d[q] = j.scatter[0]; d[q + 1] = j.scatter[1]; d[q + 2] = j.scatter[2]; d[q + 3] = 1
       d[q + MAX_BLOBS * 4] = 0; d[q + MAX_BLOBS * 4 + 1] = p.film ? dense : MELT.dropDense; d[q + MAX_BLOBS * 4 + 2] = p.film ? melted : 1
       d[q + MAX_BLOBS * 4 + 3] = p.film && settling(t) > 0 ? sheet.y0 + 1 + 0.999 * staining(t) : 0
+      // 溶けて低くなった分だけ縦に伸ばして、消えた瞬間の混ざった色を引き続き読む
+      if (p.film) { const k = 1 / level(t), m = (MAX_BLOBS * 3 + p.slot) * 4; d[m] = d[m + 2] = 0; d[m + 1] = sheet.y0 * (k - 1); d[m + 3] = staining(t) < 1 ? k : 0 }
       if (!this.quality.bubbles || t > 26 || !p.bubbles) continue
       // 気泡は液面へ昇り、一つずつ、少しふくらんで消える
       const { idx, w, size } = p.bubbles
@@ -397,6 +447,58 @@ export class JellyRenderer {
     return bubbles
   }
 
+  /** 触れ続けている面を読み、つなぎ目の形・混ざった色・首をこの時刻に合わせる */
+  private syncBonds(move: number, alpha: number): void {
+    const { bonds, blobData: d } = this
+    if (this.bondStamp !== bonds.stamp) {
+      this.bondStamp = bonds.stamp
+      for (const v of this.views.values()) {
+        v.mixed = bonds.all.some(b => b.state !== 'new' && (b.a.body === v.body || b.b.body === v.body))
+        if (Weld.key(v.body, bonds.all) !== v.bound) this.unbound.add(v)
+      }
+    }
+    // つなぎ目を張り直すのは1フレームに一つ。触れた直後はまだ形に出ないので、遅れは見えない
+    for (const v of this.unbound) { this.unbound.delete(v); if (this.views.get(v.body.id) === v) { this.weld(v); break } }
+    this.shed.clear()
+    this.blend.sync(bonds, this.bodies())
+    for (const v of this.views.values()) {
+      const o = (MAX_BLOBS * 3 + v.slot) * 4, { body } = v, back = (1 - alpha) / PHYS.hz
+      for (let i = 0; i < 3; i++) d[o + i] = body.mode === 'held' ? 0 : body.pos[i]! - body.comV[i]! * back - body.aimPos[i]!
+      d[o + 3] = v.mixed ? 1 : 0
+      if (!v.weld) continue
+      const got = v.weld.update(move, v.fresh, alpha, v.pos, v.nor)
+      v.fresh = false
+      if (got.shape) { v.mesh.geometry.getAttribute('position').needsUpdate = v.mesh.geometry.getAttribute('normal').needsUpdate = true; this.volDirty = true }
+      if (got.seam) v.mesh.geometry.getAttribute('seam').needsUpdate = true
+    }
+    this.syncThreads(alpha)
+  }
+  private weld(v: View): void {
+    const { all } = this.bonds
+    v.bound = Weld.key(v.body, all)
+    if (!v.weld) { if (!v.bound) return; this.wear(v) }
+    v.weld!.bind(all)
+  }
+  private wear(v: View): void {
+    v.weld = new Weld(v.body, v.surf, v.pos, v.nor)
+    v.mesh.geometry.setAttribute('seam', new THREE.BufferAttribute(v.weld.seam, 3).setUsage(THREE.DynamicDrawUsage))
+  }
+  private syncThreads(alpha: number): void {
+    const { bonds, blobData: d } = this
+    let used = 0
+    for (const s of strands(bonds.cores, bonds.all, FUSE.threads)) {
+      const m = this.threads[used] ?? this.makeBead(this.threads), t = draw(m, s, alpha), from = t && this.views.get(t.from.id), to = t && this.views.get(t.to.id)
+      if (!t || !from || !to) continue
+      used++
+      m.color = t.from.color; m.mesh.visible = true
+      m.mesh.geometry.getAttribute('position').needsUpdate = m.mesh.geometry.getAttribute('normal').needsUpdate = true
+      const at = (row: number): number => (MAX_BLOBS * row + m.slot) * 4, j = JELLIES[m.color % JELLIES.length]!, k = [0, 1, 2].map(i => t.hi[i]! - t.lo[i]!), l2 = k[0]! ** 2 + k[1]! ** 2 + k[2]! ** 2
+      d.set([...j.absorb, 1], at(0)); d.set([...j.scatter, 1], at(1)); d.set([0, t.dense, 0.6, 0], at(2))
+      d.set([...t.lo, -1], at(3)); d.set([k[0]! / l2, k[1]! / l2, k[2]! / l2, to.slot], at(4))
+    }
+    for (const t of this.threads.splice(used)) { this.jelly.remove(t.mesh); t.mesh.geometry.dispose(); this.freeSlots.push(t.slot) }
+  }
+
   /** 残液の面と雫を、この時刻の形に合わせる。止まっている間は作り直さない */
   private syncPools(alpha: number): void {
     const { residue: r } = this, key = r.busy ? `${r.stamp}/${alpha}` : ''
@@ -404,7 +506,7 @@ export class JellyRenderer {
     this.poolKey = key
     this.volDirty = true
     // 同じ高さを液膜が覆っている間は、その下に埋もれた古い液を描かない
-    const over = this.flows.filter(f => f.melt.tick < FILM_END && !f.melt.done).flatMap(f => f.melt.sheets.map(q => q.y0))
+    const over = this.flows.filter(f => flowTime(f, alpha) < FILM_END && !f.melt.done).flatMap(f => f.melt.sheets.map(q => q.y0))
     const shown = r.busy ? r.shape(alpha).filter(y => !over.includes(y)) : [], d = this.blobData
     for (const [y, p] of this.pools) if (!shown.includes(y)) this.dropPool(y); else if (p.data !== r.levels[y]!.mesh) this.dropPool(y)
     for (const y of shown) {
@@ -452,14 +554,14 @@ export class JellyRenderer {
     if (!p) return
     this.jelly.remove(p.mesh); p.mesh.geometry.dispose(); this.freeSlots.push(p.slot); this.pools.delete(y)
   }
-  private makeBead(): Bead {
+  private makeBead(to = this.beads): Bead {
     const [, index] = lathe(1), n = 21 * 14 * 3, pos = new Float32Array(n), nor = new Float32Array(n), geo = new THREE.BufferGeometry(), slot = this.takeSlot()
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage)); geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3).setUsage(THREE.DynamicDrawUsage))
     geo.setIndex(new THREE.BufferAttribute(index, 1))
     const mesh = new THREE.Mesh(geo, this.mat.gbuf), b: Bead = { mesh, slot, pos, nor, color: 0 }
     mesh.frustumCulled = false; mesh.visible = false
     mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, b.color, 1, 1, MELT.dropDense)
-    this.jelly.add(mesh); this.beads.push(b)
+    this.jelly.add(mesh); to.push(b)
     return b
   }
   /** 液の色と濃さの地図へ、1枚ぶん書き込む */
@@ -483,6 +585,7 @@ export class JellyRenderer {
   private takeSlot(): number {
     const slot = this.freeSlots.pop()
     if (slot === undefined) throw new Error('表示できる塊の数を超えました')
+    for (const row of [3, 4]) this.blobData.fill(0, (row * MAX_BLOBS + slot) * 4, (row * MAX_BLOBS + slot + 1) * 4)
     return slot
   }
 
@@ -528,7 +631,8 @@ export class JellyRenderer {
       if (v.morph < 1) v.morph = Math.min(1, v.morph + dt / 0.2)
       if (!v.still || !body.asleep) {
         const m = v.morph * v.morph * (3 - 2 * v.morph)
-        if (v.skin.update(body.asleep ? 1 : alpha, m, v.pos, v.nor)) {
+        if (v.skin.update(body.asleep ? 1 : alpha, m, v.weld?.base ?? v.pos, v.weld?.baseN ?? v.nor)) {
+          v.fresh = true
           v.mesh.geometry.getAttribute('position').needsUpdate = true
           v.mesh.geometry.getAttribute('normal').needsUpdate = true
           this.volDirty = true
@@ -555,6 +659,7 @@ export class JellyRenderer {
         bp.setXYZ(bubbles, x, y, z); bs.setX(bubbles, size[i]!); bb.setX(bubbles, v.slot); bk.setX(bubbles, v.sunk)
       }
     }
+    this.syncBonds(dt, alpha)
     this.flowing = this.residue.flowing(alpha)
     this.syncPools(alpha)
     for (const f of this.flows) bubbles = this.syncFlow(f, alpha, bubbles, bp, bs, bb, bk)
@@ -667,7 +772,7 @@ export class JellyRenderer {
     this.jelly.overrideMaterial = mat.light
     gl.render(this.jelly, cam)
     // 2. 台座と背景、奥の壁
-    const [A, B] = this.ping as [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget]
+    const [A, B, C] = this.ping as [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget, THREE.WebGLRenderTarget]
     this.pass(mat.bg, B)
     mat.copy.uniforms.uSrc!.value = B.texture
     this.pass(mat.copy, A)
@@ -688,13 +793,17 @@ export class JellyRenderer {
       gl.setRenderTarget(b); gl.clear(true, true, false); gl.render(this.jelly, cam)
     }
     // 4. 奥の層から重ねる。読むバッファと書くバッファは常に別
-    let src = A, dst = B
+    let src = A, dst = B, old = C
     for (let k = n - 1; k >= 0; k--) {
       const s = mat.shade.uniforms
       s.uFront!.value = this.front[k]!.texture; s.uBack!.value = this.back[k]!.texture; s.uBehind!.value = src.texture
       s.uTouch!.value = k === 0 && this.quality.touch ? 1 : 0
+      const next = k + 1 < n ? k + 1 : k
+      s.uNext!.value = next === k ? 0 : 1; s.uTop!.value = k ? 0 : 1
+      s.uFrontN!.value = this.front[next]!.texture; s.uBackN!.value = this.back[next]!.texture; s.uBehindN!.value = next === k ? src.texture : old.texture
       this.pass(mat.shade, dst);
-      [src, dst] = [dst, src]
+      // 一つ前の画も残す。奥の層を重ねる前の景色として、次に読む
+      [src, dst, old] = [dst, old, src]
     }
     // 5. 気泡と目安、手前の壁
     gl.setRenderTarget(src)
@@ -754,6 +863,9 @@ function lightMatrix(): THREE.Matrix4 {
     0, 0, 0, 1,
   )
 }
+
+/** 液膜を描く時刻(tick)。膜と残液の受け渡しは、同じフレームで必ず同じ時刻を見る */
+const flowTime = (f: Flow, alpha: number): number => Math.max(0, ((f.melt.pour.steps - 1 + alpha) * RULES.tickHz) / PHYS.hz)
 
 /** 下のたわみへの乗り具合。落ちるあいだに0から1へ移り、着地の瞬間に下の塊とそろう */
 function landed(b: SoftBody): number {

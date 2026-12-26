@@ -1,0 +1,326 @@
+[
+ {
+  "start": 0.0,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 1.25,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 2.5,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 3.75,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 5.0,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 6.25,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 7.5,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 8.75,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 10.0,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 11.25,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 12.5,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 13.75,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 15.0,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 16.25,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 17.5,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 18.75,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 20.0,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 21.25,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 22.5,
+  "scene": "normal",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 23.75,
+  "scene": "normal",
+  "sound": "新しい",
+  "gain_dB": -0.14
+ },
+ {
+  "start": 25.0,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 26.25,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 27.5,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 28.75,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 30.0,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 31.25,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 32.5,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 33.75,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 35.0,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 36.25,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 37.5,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 38.75,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 40.0,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 41.25,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 42.5,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 43.75,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 45.0,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 46.25,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 47.5,
+  "scene": "low",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 48.75,
+  "scene": "low",
+  "sound": "新しい",
+  "gain_dB": 0.29
+ },
+ {
+  "start": 50.0,
+  "scene": "floor",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 51.25,
+  "scene": "floor",
+  "sound": "新しい",
+  "gain_dB": 0.77
+ },
+ {
+  "start": 52.5,
+  "scene": "corner",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 53.75,
+  "scene": "corner",
+  "sound": "新しい",
+  "gain_dB": -3.24
+ },
+ {
+  "start": 55.0,
+  "scene": "wide",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 56.25,
+  "scene": "wide",
+  "sound": "新しい",
+  "gain_dB": -0.58
+ },
+ {
+  "start": 57.5,
+  "scene": "wide",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 58.75,
+  "scene": "wide",
+  "sound": "新しい",
+  "gain_dB": -0.58
+ },
+ {
+  "start": 60.0,
+  "scene": "wide",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 61.25,
+  "scene": "wide",
+  "sound": "新しい",
+  "gain_dB": -0.58
+ },
+ {
+  "start": 62.5,
+  "scene": "part",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 64.85,
+  "scene": "part",
+  "sound": "新しい",
+  "gain_dB": -2.91
+ },
+ {
+  "start": 67.2,
+  "scene": "cascade",
+  "sound": "以前",
+  "gain_dB": 0
+ },
+ {
+  "start": 71.15,
+  "scene": "cascade",
+  "sound": "新しい",
+  "gain_dB": -1.25
+ }
+]

@@ -32,6 +32,17 @@ function wet({ field: f }: PoolMesh, only?: (c: number) => boolean): number {
 }
 
 describe('解放のあとに残る液', () => {
+  for (const [from, to] of [['high', 'low'], ['low', 'high']] as const) it(`${from}→${to}: 残液があるまま画質を替えても、次の描画から形が壊れず、量も変わらない`, () => {
+    const t = released('rear-corner', 1, from); run(t, HZ)
+    const was = area(t), age = t.residue.age
+    t.residue.setQuality(QUALITY[to])
+    // 刻みは進めない。止めている間に替えて、すぐ描く場合
+    expect(Math.abs(area(t) - was) / was).toBeLessThan(0.15)
+    for (let k = 0; k < 2; k++) {
+      for (const y of t.residue.shape(k ? 0.5 : 0)) { const m = t.residue.levels[y]!.mesh!; expect(m.count).toBeGreaterThan(0); expect(m.pos.subarray(0, m.verts * 3).every(Number.isFinite)).toBe(true); expect(m.nor.subarray(0, m.verts * 3).every(Number.isFinite)).toBe(true) }
+      if (!k) { expect(t.residue.age).toBe(age); run(t, 1) }
+    }
+  })
   for (const id of ['rear-corner', 'two-at-once'] as const) for (const quality of ['high', 'low'] as const) it(`${id} ${quality}: 1・3・5秒後にも見え、およそ6秒で消える`, () => {
     const t = released(id, 1, quality), seen: number[] = []
     run(t, FILM_END - RULES.squeezeTicks + 2)

@@ -33,7 +33,7 @@ export function field(cells: readonly V3[], x: number, y: number, z: number, out
 const tmp = new Float64Array(4)
 
 /** 点を等値面へ寄せる。lock の軸は動かさない。 */
-function project(cells: readonly V3[], p: number[], lock = -1, onlyOutside = false): void {
+export function project(cells: readonly V3[], p: number[], lock = -1, onlyOutside = false): void {
   for (let k = 0; k < 24; k++) {
     field(cells, p[0]!, p[1]!, p[2]!, tmp)
     const e = tmp[0]! - ISO

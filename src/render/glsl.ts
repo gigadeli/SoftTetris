@@ -44,12 +44,15 @@ vec3 octDecode(vec2 e) {
   n.y += n.y >= 0.0 ? -t : t;
   return normalize(n);
 }
+/** 番号の上の桁に、融け合った面の見えなさを載せる */
+float idOf(uvec4 g) { return float(g.w & 255u); }
+float seamOf(uvec4 g) { return float(g.w >> 8u) / 255.0; }
 struct Hit { vec3 n; float t; float id; };
 Hit unpackHit(uvec4 g) {
-  return Hit(octDecode(vec2(g.xy) / 65535.0), uDepthRange.x + float(g.z) / 65535.0 * uDepthRange.y, float(g.w));
+  return Hit(octDecode(vec2(g.xy) / 65535.0), uDepthRange.x + float(g.z) / 65535.0 * uDepthRange.y, idOf(g));
 }
-uvec4 packHit(vec3 n, float t, float id) {
-  return uvec4(uvec2(octEncode(n) * 65535.0 + 0.5), uint(clamp((t - uDepthRange.x) / uDepthRange.y, 0.0, 1.0) * 65535.0 + 0.5), uint(id + 0.5));
+uvec4 packHit(vec3 n, float t, float id, float seam) {
+  return uvec4(uvec2(octEncode(n) * 65535.0 + 0.5), uint(clamp((t - uDepthRange.x) / uDepthRange.y, 0.0, 1.0) * 65535.0 + 0.5), uint(id + 0.5) | (uint(clamp(seam, 0.0, 1.0) * 255.0 + 0.5) << 8u));
 }
 
 float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -229,16 +232,17 @@ export const JELLY_VERT = SINK + /* glsl */ `
 in vec3 rest;
 in float wet;                       // 溶けた液膜だけが持つ。負になった所は、もう退いて乾いている
 in vec4 lay;                        // 液だけが持つ [厚み。上面だけが正, 高さ, 位置xz]。ふつうの塊では先頭が0
+in vec3 raw; in vec3 seam;          // ふつうの塊だけが持つ。丸める前の位置と、その軸を向く合わせ目の見えなさ
 uniform float uSink;
-out vec3 vPos; out vec3 vNor; out vec3 vRest; out vec4 vLay;
+out vec3 vPos; out vec3 vNor; out vec3 vRest; out vec4 vLay; out vec3 vRaw; out vec3 vSeam;
 void main() {
-  vNor = normal; vRest = rest; vLay = lay;
+  vNor = normal; vRest = rest; vLay = lay; vRaw = raw; vSeam = seam;
   vPos = sink(position, vNor, uSink);
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }
 `
 export const GBUFFER_FRAG = COMMON + RIM_GLSL + /* glsl */ `
-in vec3 vPos; in vec3 vNor; in vec3 vRest; in vec4 vLay;
+in vec3 vPos; in vec3 vNor; in vec3 vRest; in vec4 vLay; in vec3 vRaw; in vec3 vSeam;
 uniform float uId;
 uniform int uMode;                  // 0: 手前の1層目, 1: 続く層の表, 2: 裏
 uniform usampler2D uPrevFront, uPrevBack;
@@ -248,21 +252,24 @@ void main() {
   vec3 n = normalize(vNor);
   if (vLay.x != 0.0 && !rim(n, t, (vPos - uCam) / t, vLay)) discard;
   ivec2 px = ivec2(gl_FragCoord.xy);
+  // 触れ合う面の上だけ、マスの境目の座標が整数にそろう。外側の面には及ぼさない
+  vec3 flat_ = step(abs(vRaw - round(vRaw)), vec3(1e-3)) * vSeam;
+  float seam_ = max(flat_.x, max(flat_.y, flat_.z));
   if (uMode == 1) {
     uvec4 f = texelFetch(uPrevFront, px, 0);
     if (f.w == 0u) discard;
-    if (float(f.w) == uId) {
+    if (idOf(f) == uId) {
       uvec4 b = texelFetch(uPrevBack, px, 0);
       if (b.w == 0u || t <= unpackHit(b).t + 0.03) discard;
-    } else if (t <= unpackHit(f).t + 0.004) discard;
+    } else if (t <= unpackHit(f).t + (max(vSeam.x, max(vSeam.y, vSeam.z)) > 0.0 ? -0.03 : 0.004)) discard;   // 融け合った面どうしはわずかに重なっている
   } else if (uMode == 2) {
     uvec4 f = texelFetch(uPrevFront, px, 0);
-    if (float(f.w) != uId || t <= unpackHit(f).t) discard;
+    if (idOf(f) != uId || t <= unpackHit(f).t) discard;
   }
   // 型から抜いたゼリーの、ごく浅いうねり。静止形状に貼りつき、変形と一緒に動く
   vec3 w = vRest * vec3(7.1, 6.3, 6.7);
   n = normalize(n + 0.011 * vec3(sin(w.y + 1.7 * sin(w.z)), sin(w.z + 1.3 * sin(w.x)), sin(w.x + 1.5 * sin(w.y))));
-  outHit = packHit(n, t, uId);
+  outHit = packHit(n, t, uId, seam_);
 }
 `
 
@@ -305,12 +312,26 @@ export const SHADE_FRAG = COMMON + DYE_GLSL + /* glsl */ `
 in vec2 vUv;
 uniform usampler2D uFront, uBack;
 uniform sampler2D uBehind;
+uniform usampler2D uFrontN, uBackN;  // 一つ奥の層。融け合った相手の中へ道を続けるために読む
+uniform sampler2D uBehindN;         // その層を重ねる前の画
+uniform int uNext, uTop;
 uniform sampler2D uBlobs;           // [吸収 rgb, 表示濃度] [散乱 rgb, 反射の強さ] [潰れ, 色の濃縮, 隣と溶け合う度合い, 液の高さ+1と色の地図の割合]
+                                    // [混色の地図のずれ xyz, 縦の倍率。0なら使わず、負なら首] [首の向き÷長さ, もう一方の塊]
+uniform sampler3D uMixA, uMixS;     // 混ざった色 [吸収/4, 有無] [散乱, つなぎ目からの近さ]
 uniform int uMarch, uLightSteps, uTouch;
 out vec4 outColor;
 
 const float IOR = ${LOOK.ior.toFixed(3)};
 const float SCATTER = ${LOOK.scatter.toFixed(3)};
+
+/** 融け合った色。その場所の地図があれば own をそこへ寄せ、つなぎ目からの近さを返す */
+float tint(vec3 p, vec4 m, inout vec3 absorb, inout vec3 milk_) {
+  vec3 q = (p * vec3(1.0, m.w, 1.0) - m.xyz) / vec3(4.0, 6.0, 4.0);
+  vec4 a = textureLod(uMixA, q, 0.0), s = textureLod(uMixS, q, 0.0);
+  float k = smoothstep(0.02, 0.3, a.w);
+  if (k > 0.0) { absorb = mix(absorb, a.rgb * 4.0 / a.w, k); milk_ = mix(milk_, s.rgb / a.w, k); }
+  return s.w;
+}
 
 /** 体内の1点に届く光。周囲のゼリーも含めて通ってきた厚みで色づく */
 vec3 lightAt(vec3 p, vec3 absorb) {
@@ -348,11 +369,11 @@ vec4 touching(vec3 P, float id, ivec2 px, float reach) {
     float a = float(i) * 2.39996 + spin, r = reach * sqrt((float(i) + off) / 20.0);
     ivec2 q = px + ivec2(round(vec2(cos(a), sin(a)) * r * uPxPerUnit));
     uvec4 g = texelFetch(uFront, clamp(q, ivec2(0), ivec2(uRes) - 1), 0);
-    if (g.w == 0u || float(g.w) == id) continue;
+    if (g.w == 0u || idOf(g) == id) continue;
     Hit h = unpackHit(g);
     float d = distance(uCam + rayDir((vec2(q) + 0.5) / uRes) * h.t, P);
     // 溶けた液とは境目がなじむので、影も膜の丸みも作らない
-    float apart = 1.0 - texelFetch(uBlobs, ivec2(int(g.w), 2), 0).z;
+    float apart = 1.0 - texelFetch(uBlobs, ivec2(int(h.id), 2), 0).z;
     shade += max(0.0, 1.0 - d / reach) * apart;
     float m = max(0.0, 1.0 - d / ${LOOK.film.toFixed(3)}) * apart;
     sum += vec4(h.n * m, m);
@@ -360,16 +381,88 @@ vec4 touching(vec3 P, float id, ivec2 px, float reach) {
   return vec4(sum.xyz * min(1.0, sum.w) / max(sum.w, 1e-3), 1.0 - exp(-shade * 0.95));
 }
 
+/** 塊の元の色と、混色の地図の引き方 */
+struct Tone { vec3 absorb; vec3 milk; vec4 map; };
+/** 体の中を通る道。split から先は、融け合った相手の中 */
+struct Way { vec3 P; vec3 N; vec3 T; vec3 S; vec3 Ne; float len; float split; float sb; };
+
+/** 体の中を進んで裏へ抜ける光の色 */
+vec3 inside(Way w, vec3 absorb, vec3 milk_, float sigS, float fade, float dense, Tone a, Tone b, bool mapped, sampler2D scene) {
+  vec3 P = w.P, T = w.T, S = w.S, Ne = w.Ne;
+  float len = w.len, sb = w.sb;
+  if (dot(T, Ne) < 0.0) Ne = normalize(Ne - T * (dot(T, Ne) - 0.05));
+  vec3 outDir = refract(T, -Ne, IOR);
+  float tir = dot(outDir, outDir) < 0.01 ? 1.0 : 0.0;
+  if (tir > 0.5) outDir = normalize(mix(reflect(T, Ne), T, 0.35));
+  // 臨界角の手前からなだらかに切り替え、境目の筋を出さない
+  float grazing = fall(0.68, 0.86, dot(T, Ne)) * (1.0 - sb);
+  outDir = normalize(mix(outDir, T, sb)); tir *= 1.0 - sb;
+
+  // --- 奥の色。ゼリーの濁りで厚いほどぼける ---
+  vec2 uvB = project(S + outDir * mix(0.45, 0.02, sb));
+  float lod = clamp(log2(max(1.0, uPxPerUnit * (0.012 + ${LOOK.haze.toFixed(3)} * min(len, 1.6)) * fade * (1.0 - 0.6 * sb))), 0.0, 6.5);
+  vec2 edge = smoothstep(vec2(0.0), vec2(0.06), uvB) * fall(vec2(0.94), vec2(1.0), uvB);
+  vec3 behind = textureLod(scene, clamp(uvB, 0.002, 0.998), lod).rgb;
+  behind = mix(worldBehind(S, outDir), behind, edge.x * edge.y);
+  // 裏面を抜けた先に面光源があれば、内側が明るく灯る
+  vec3 lamp = min(panels(S, outDir, 0.55), 9.0) * 0.10 * (1.0 - tir) * (1.0 - sb);
+
+  // --- 体の中を進みながら散乱光を集める ---
+  vec3 trans = vec3(1.0), glow = vec3(0.0), sumA = vec3(0.0), sumS = vec3(0.0);
+  float ds = len / float(uMarch);
+  vec3 sigT = max(absorb * 0.85 + sigS, 1e-4), here = milk_;
+  for (int i = 0; i < uMarch; i++) {
+    float t = ds * (float(i) + 0.5);
+    vec3 p = P + T * t;
+    if (mapped) {
+      // 色の筋は表面の模様ではなく、体の中まで続く
+      vec3 c = t < w.split ? a.absorb : b.absorb; here = t < w.split ? a.milk : b.milk;
+      tint(p, t < w.split ? a.map : b.map, c, here);
+      c *= fade * dense; sigT = max(c * 0.85 + sigS, 1e-4);
+      sumA += c; sumS += here;
+    }
+    vec3 L = lightAt(p, absorb);
+    vec3 stepT = exp(-sigT * ds);
+    glow += trans * (1.0 - stepT) / sigT * sigS * here * L;
+    trans *= stepT;
+  }
+  // 表に見える色を主に、奥の色を混ぜたものを、この画素の体の色とする
+  if (mapped) { absorb = mix(absorb, sumA / float(uMarch), 0.6); milk_ = mix(milk_, sumS / float(uMarch), 0.5); }
+  // 前方散乱で失われきらない分は、色のついた光として奥から届く
+  vec3 soft = exp(-absorb * 0.95 * len) * (1.0 - exp(-sigS * len));
+  vec3 body = glow * 0.90 + behind * (trans + soft * 0.22) + lamp * milk_ * exp(-absorb * 0.5 * len);
+  // 光の入る側は深く沈み、抜ける側には体の色に染まった光が溜まる。面の向きではなく、体の中の位置で決める
+  vec3 mid = P + T * min(len * 0.4, 0.42);
+  vec4 before = volume(mid + KEY_DIR * 0.5), after = volume(mid - KEY_DIR * 0.5);
+  float pool = smoothstep(0.25, 0.95, before.w) * (1.0 - after.w), deep = (1.0 - before.w) * after.w;
+  body *= 1.0 - ${LOOK.shade.toFixed(3)} * deep * fade;
+  body += ${LOOK.ember.toFixed(3)} * pool * fade * milk_ * exp(-before.rgb * 4.0 * 0.14);
+  // 縁では内側で全反射し、自分の色が濃く沈む
+  vec3 inner = milk_ * milk_ * lightAt(P - w.N * 0.25, absorb) * 0.62;
+  return mix(body, inner, max(grazing * 0.30, tir * 0.30) * fade);
+}
+
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
   uvec4 gf = texelFetch(uFront, px, 0);
   if (gf.w == 0u) { outColor = vec4(texelFetch(uBehind, px, 0).rgb, 1.0); return; }
   Hit f = unpackHit(gf);
-  uvec4 gb = texelFetch(uBack, px, 0);
   vec3 rd = rayDir(vUv);
   vec3 P = uCam + rd * f.t;
   vec4 mA = texelFetch(uBlobs, ivec2(int(f.id), 0), 0), mS = texelFetch(uBlobs, ivec2(int(f.id), 1), 0);
   vec4 mP = texelFetch(uBlobs, ivec2(int(f.id), 2), 0);
+  vec4 mM = texelFetch(uBlobs, ivec2(int(f.id), 3), 0);
+  vec3 plainA = mA.rgb, plainS = mS.rgb;
+  // 一番手前に見える合わせ目は、重ねた縁がのぞいたもの。外側の面として扱う
+  float close_ = 0.0, sf = uTop == 1 ? 0.0 : seamOf(gf), sb = 0.0;
+  if (mM.w > 0.0) close_ = tint(P - f.n * 0.05, mM, mA.rgb, mS.rgb);
+  else if (mM.w < 0.0) {
+    // 首と糸。根元にそれぞれの色を残し、伸びた中ほどでなじむ
+    vec4 g = texelFetch(uBlobs, ivec2(int(f.id), 4), 0);
+    float k = smoothstep(0.18, 0.82, dot(P - mM.xyz, g.xyz));
+    mA.rgb = mix(mA.rgb, texelFetch(uBlobs, ivec2(int(g.w), 0), 0).rgb, k);
+    mS.rgb = mix(mS.rgb, texelFetch(uBlobs, ivec2(int(g.w), 1), 0).rgb, k);
+  }
   if (mP.w >= 1.0) {
     // 液の色は塊ごとではなく、場所ごとに決まる
     float lv = floor(mP.w) - 1.0, k = fract(mP.w) / 0.999;
@@ -385,61 +478,54 @@ void main() {
   if (cosV < 0.02) { N = normalize(N - rd * (0.02 - cosV)); cosV = 0.02; }
 
   float press = mP.x;
-  vec4 touch = uTouch == 1 ? touching(P, f.id, px, ${LOOK.touch.toFixed(3)} * (1.0 + ${LOOK.touchPress.toFixed(3)} * smoothstep(0.02, 0.30, press) * 2.0)) * min(1.0, mA.w * 1.4) * (1.0 - mP.z) : vec4(0.0);
+  vec4 touch = uTouch == 1 ? touching(P, f.id, px, ${LOOK.touch.toFixed(3)} * (1.0 + ${LOOK.touchPress.toFixed(3)} * smoothstep(0.02, 0.30, press) * 2.0)) * min(1.0, mA.w * 1.4) * (1.0 - mP.z) * (1.0 - close_) * (1.0 - sf) : vec4(0.0);
 
   // --- 表で曲がり、同じ塊の裏で抜ける ---
-  float d0 = gb.w == gf.w ? unpackHit(gb).t - f.t : 0.35;
-  vec3 T = refract(rd, N, 1.0 / IOR);
-  vec3 S = P + T * d0, Ne = gb.w == gf.w ? unpackHit(gb).n : -N;
+  uvec4 gb = texelFetch(uBack, px, 0);
+  bool closed = idOf(gb) == f.id;
+  float d0 = closed ? unpackHit(gb).t - f.t : 0.35;
+  // 融け合った相手から続けて入ってきた光は、合わせ目では曲がらない
+  vec3 T = normalize(mix(refract(rd, N, 1.0 / IOR), rd, sf));
+  vec3 S = P + T * d0, Ne = closed ? unpackHit(gb).n : -N;
+  if (closed) sb = seamOf(gb);
+  else if (uNext == 1) {
+    // 合わせ目の縁では自分の裏が薄すぎて拾えない。すぐ奥が融け合った面なら、そこへ続ける
+    sb = seamOf(texelFetch(uFrontN, px, 0));
+    if (sb > 0.0) { d0 = 0.02; S = P + T * d0; }
+  }
   float len = d0;
   for (int i = 0; i < 2; i++) {
-    ivec2 q = ivec2(project(S) * uRes);
-    uvec4 g = texelFetch(uBack, clamp(q, ivec2(0), ivec2(uRes) - 1), 0);
-    if (g.w != gf.w) break;
+    ivec2 q = clamp(ivec2(project(S) * uRes), ivec2(0), ivec2(uRes) - 1);
+    uvec4 g = texelFetch(uBack, q, 0);
+    if (idOf(g) != f.id) break;
     Hit h = unpackHit(g);
     vec3 B = uCam + rayDir((vec2(q) + 0.5) / uRes) * h.t;
     len = clamp(dot(B - P, T), 0.02, d0 * 2.0 + 0.4);
-    S = P + T * len; Ne = h.n;
+    S = P + T * len; Ne = h.n; sb = seamOf(g);
   }
-  if (dot(T, Ne) < 0.0) Ne = normalize(Ne - T * (dot(T, Ne) - 0.05));
-  vec3 outDir = refract(T, -Ne, IOR);
-  float tir = dot(outDir, outDir) < 0.01 ? 1.0 : 0.0;
-  if (tir > 0.5) outDir = normalize(mix(reflect(T, Ne), T, 0.35));
-  // 臨界角の手前からなだらかに切り替え、境目の筋を出さない
-  float grazing = fall(0.68, 0.86, dot(T, Ne));
-
-  // --- 奥の色。ゼリーの濁りで厚いほどぼける ---
-  vec2 uvB = project(S + outDir * 0.45);
-  float lod = clamp(log2(max(1.0, uPxPerUnit * (0.012 + ${LOOK.haze.toFixed(3)} * min(len, 1.6)) * mA.w)), 0.0, 6.5);
-  vec2 edge = smoothstep(vec2(0.0), vec2(0.06), uvB) * fall(vec2(0.94), vec2(1.0), uvB);
-  vec3 behind = textureLod(uBehind, clamp(uvB, 0.002, 0.998), lod).rgb;
-  behind = mix(worldBehind(S, outDir), behind, edge.x * edge.y);
-  // 裏面を抜けた先に面光源があれば、内側が明るく灯る
-  vec3 lamp = min(panels(S, outDir, 0.55), 9.0) * 0.10 * (1.0 - tir);
-
-  // --- 体の中を進みながら散乱光を集める ---
-  vec3 trans = vec3(1.0), glow = vec3(0.0);
-  float ds = len / float(uMarch);
-  vec3 sigT = max(absorb * 0.85 + sigS, 1e-4);
-  for (int i = 0; i < uMarch; i++) {
-    vec3 p = P + T * ds * (float(i) + 0.5);
-    vec3 L = lightAt(p, absorb);
-    vec3 stepT = exp(-sigT * ds);
-    glow += trans * (1.0 - stepT) / sigT * sigS * mS.rgb * L;
-    trans *= stepT;
+  bool mapped = mM.w > 0.0 && mP.w < 1.0;
+  Way w = Way(P, N, T, S, Ne, len, 1e3, sb);
+  vec3 body = inside(w, absorb, mS.rgb, sigS, mA.w, mP.y, Tone(plainA, plainS, mM), Tone(plainA, plainS, mM), mapped, uBehind);
+  // 融け合った相手へ抜ける光は、合わせ目で止めず、相手の裏まで一つの体として進める
+  if (sb > 0.01 && uNext == 1) {
+    ivec2 q = clamp(ivec2(project(S) * uRes), ivec2(0), ivec2(uRes) - 1);
+    uvec4 g = texelFetch(uFrontN, q, 0), b = texelFetch(uBackN, q, 0);
+    if (g.w > 0u && idOf(g) != f.id && idOf(b) == idOf(g) && abs(unpackHit(g).t - distance(S, uCam)) < 0.08) {
+      float id2 = idOf(g), more = 0.0, sb2 = 0.0;
+      vec3 S2 = S, N2 = Ne;
+      for (int i = 0; i < 3; i++) {
+        Hit h = unpackHit(b);
+        vec3 B = uCam + rayDir((vec2(q) + 0.5) / uRes) * h.t;
+        more = clamp(dot(B - S, T), 0.0, 3.0); S2 = S + T * more; N2 = h.n; sb2 = seamOf(b);
+        q = clamp(ivec2(project(S2) * uRes), ivec2(0), ivec2(uRes) - 1);
+        b = texelFetch(uBackN, q, 0);
+        if (idOf(b) != id2) break;
+      }
+      vec4 a2 = texelFetch(uBlobs, ivec2(int(id2), 0), 0), s2 = texelFetch(uBlobs, ivec2(int(id2), 1), 0), m2 = texelFetch(uBlobs, ivec2(int(id2), 3), 0);
+      Way w2 = Way(P, N, T, S2, N2, len + more, len, sb2);
+      body = mix(body, inside(w2, absorb, mS.rgb, sigS, mix(mA.w, a2.w, 0.5), mP.y, Tone(plainA, plainS, mM), Tone(a2.rgb, s2.rgb, m2), mapped, uBehindN), sb);
+    }
   }
-  // 前方散乱で失われきらない分は、色のついた光として奥から届く
-  vec3 soft = exp(-absorb * 0.95 * len) * (1.0 - exp(-sigS * len));
-  vec3 body = glow * 0.90 + behind * (trans + soft * 0.22) + lamp * mS.rgb * exp(-absorb * 0.5 * len);
-  // 光の入る側は深く沈み、抜ける側には体の色に染まった光が溜まる。面の向きではなく、体の中の位置で決める
-  vec3 mid = P + T * min(len * 0.4, 0.42);
-  vec4 before = volume(mid + KEY_DIR * 0.5), after = volume(mid - KEY_DIR * 0.5);
-  float pool = smoothstep(0.25, 0.95, before.w) * (1.0 - after.w), deep = (1.0 - before.w) * after.w;
-  body *= 1.0 - ${LOOK.shade.toFixed(3)} * deep * mA.w;
-  body += ${LOOK.ember.toFixed(3)} * pool * mA.w * mS.rgb * exp(-before.rgb * 4.0 * 0.14);
-  // 縁では内側で全反射し、自分の色が濃く沈む
-  vec3 inner = mS.rgb * mS.rgb * lightAt(P - N * 0.25, absorb) * 0.62;
-  body = mix(body, inner, max(grazing * 0.30, tir * 0.30) * mA.w);
 
   // --- 表面の濡れた反射 ---
   // 触れ合う境目は濡れた膜でつながる。相手の面へなだらかに向きを変え、細い光が溜まる
@@ -456,7 +542,9 @@ void main() {
   vec3 spec = (surroundings(R) * 0.85 * mix(0.10, 1.0, open_) * mix(1.0, 0.55, fall(-0.5, 0.1, R.y)) + mix(sharp * 0.80 + silk * 0.20, silk * 0.8, film) * open_) * fres;
   // 平らに広がった液では面光源がそのまま広く映る。色が隠れない強さに抑え、丸い縁の光は残す
   if (mP.w >= 1.0) spec = mix(spec, spec / (1.0 + 1.15 * dot(spec, vec3(0.333))), fall(0.05, 0.45, length(N.xz)) * mP.z);
-  vec3 col = body * (1.0 - fres * mS.w) + spec * mS.w;
+  // 合わせ目の内側の面は、光を返さない
+  float shine = mS.w * (1.0 - sf);
+  vec3 col = body * (1.0 - fres * shine) + spec * shine;
   // 消えかけの塊は、屈折の輪郭も残さず奥へ溶ける
   col = mix(texelFetch(uBehind, px, 0).rgb, col, smoothstep(0.0, 0.22, mA.w));
   outColor = vec4(col, 1.0);
@@ -484,7 +572,7 @@ void main() {
   float alpha = 1.0;
   if (vBlob > 0.5) {
     uvec4 g = texelFetch(uFront, ivec2(gl_FragCoord.xy), 0);
-    if (abs(float(g.w) - vBlob) > 0.5) discard;
+    if (abs(idOf(g) - vBlob) > 0.5) discard;
     float dep = vT - unpackHit(g).t;
     if (dep < 0.0) discard;
     alpha = exp(-dep * 1.9) * smoothstep(0.05, 0.35, dot(unpackHit(g).n, normalize(uCam - (uCam + rayDir(gl_FragCoord.xy / uRes) * vT))));

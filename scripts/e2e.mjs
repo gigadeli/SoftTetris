@@ -739,10 +739,82 @@ async function toy() {
   ok('箱を回すと音の左右と奥行きが変わる', pans[0][0] * pans[2][0] < 0 && pans[1][0] * pans[3][0] < 0 && new Set(pans.map(q => q[1])).size > 1, JSON.stringify(pans))
 }
 
+/** 融け合いと、溶けた後の受け渡し。検証場の固定の盤面を、時計を手で進めて確かめる */
+async function mix() {
+  for (const [w, h] of [[320, 568], [390, 844], [844, 390], [1280, 800]]) {
+    const p = await open({ viewport: { width: w, height: h } })
+    const r = await p.evaluate(() => { const g = document.createRange(), h = document.querySelector('#start h1'); g.selectNodeContents(h); const t = g.getBoundingClientRect(), b = document.querySelector('#start button').getBoundingClientRect(); return { 名: [document.title, h.textContent], 行: g.getClientRects().length, 右: t.right, 開始: b.bottom, 横: document.documentElement.scrollWidth } })
+    ok(`題名 ${w}×${h}: 1行で全部読め、開始ボタンも画面の中`, r.名.every(n => n === 'スライムテトリス') && r.行 === 1 && r.右 <= w && r.開始 <= h && r.横 <= w, JSON.stringify(r))
+    await p.context().close()
+  }
+  const p = await open({ viewport: { width: 700, height: 560 } }, '?lab')
+  await p.keyboard.press('Shift'); await p.waitForFunction(() => window.toron.audio.ready)
+  await p.evaluate(async () => {
+    const t = window.toron, { Knead } = await import('/src/app/knead.ts'), draw = t.view.render.bind(t.view)
+    window.lay = (k, sec) => { t.speed = 1; const n = window.now = new Knead(t, k); n.age(sec); return n }
+    // 混ざった色を持つマスの数と、塗った色が元の色からどれだけ離れているか
+    window.tint = () => { const B = t.view.blend; let used = 0, far = 0; for (const c of B.shown) if (c?.used) { used++; const s = c.s; let lo = 255, hi = 0; for (let i = 1; i < s.length; i += 4) { lo = Math.min(lo, s[i]); hi = Math.max(hi, s[i]) } far = Math.max(far, hi - lo) } return { used, far } }
+    window.look = () => { for (let i = 0; i < 90; i++) draw(1 / 60, 1, 1 / 60) }
+  })
+  const see = (k, sec) => p.evaluate(([k, sec]) => { window.toron.paused = true; window.lay(k, sec); window.look(); const b = window.toron.stage.bonds; const r = { ...window.tint(), 面: b.all.filter(q => q.state === 'on').length, 年: +Math.max(0, ...b.all.map(q => q.age)).toFixed(2) }; window.toron.paused = false; return r }, [k, sec])
+  const early = await see('pair', 0.4), late = await see('pair', 10), same = await see('same', 10), three = await see('three', 10), apart = await see('apart', 10)
+  ok('触れてすぐは混ざらず、10秒で境目の色が移る', early.far < 25 && late.far > 60 && late.年 > 9.5, JSON.stringify([early, late]))
+  ok('同じ色どうしは、融け合っても色が変わらない', same.面 > 0 && same.far <= 2, JSON.stringify(same))
+  ok('三色が触れる場面でも混ざり、離れた塊には色が移らない', three.far > 60 && apart.面 === 0 && apart.used === 0, JSON.stringify([three, apart]))
+  // 止めている間と、画質を替えたとき
+  await p.evaluate(() => { window.lay('pair', 2) }); await p.waitForTimeout(300)
+  await p.keyboard.press('Escape'); await p.waitForTimeout(300)
+  const age = () => p.evaluate(() => { const b = window.toron.stage.bonds; return Math.max(...b.all.map(q => q.age)) })
+  const a0 = await age(); await p.waitForTimeout(500); const a1 = await age()
+  await p.evaluate(() => { for (const q of ['low', 'high']) { window.toron.applyQuality(q); window.toron.layout() } }); const a2 = await age(), tinted = await p.evaluate(() => window.tint())
+  await p.keyboard.press('Escape'); await p.waitForTimeout(500); const a3 = await age()
+  ok('一時停止で融け合いも止まり、画質を替えても戻らず、再開で続く', a0 > 1.9 && a1 === a0 && a2 === a0 && tinted.used > 0 && a3 > a0 + 0.2, JSON.stringify([a0, a1, a2, a3].map(v => +v.toFixed(2))))
+  // 膜から残液へ
+  const gap = await p.evaluate(async () => {
+    const t = window.toron, out = [], draw = t.view.render.bind(t.view)
+    for (const k of ['melt', 'part']) {
+      window.lay(k, 6); t.speed = 0; window.now.melt()
+      let blank = 0, seen = 0, wild = 0
+      for (let i = 0; i < 260; i++) {
+        t.advance(); draw(1 / 120, i % 3 / 3, 1 / 120)
+        const v = t.view, f = v.flows[0]
+        if (f && f.melt.tick > 20 && f.melt.tick < 34) { seen++; if (!f.parts.some(q => q.film && q.mesh.visible) && ![...v.pools.values()].some(q => q.data.count)) blank++ }
+        for (const q of v.pools.values()) for (let j = 0; j < q.data.verts * 3; j++) if (!Number.isFinite(q.data.pos[j])) wild++
+      }
+      // 残液があるまま、止めた状態で画質を替えてすぐ描く
+      const lost = []
+      for (const q of ['low', 'high', 'medium', 'high']) { t.applyQuality(q); t.layout(); draw(0, 1, 0); let n = 0, all = 0; for (const m of t.view.pools.values()) { all += m.data.count; for (let j = 0; j < m.data.verts * 3; j++) if (!Number.isFinite(m.data.pos[j])) n++ } lost.push([n, all > 0]) }
+      out.push({ k, seen, blank, wild, lost })
+      t.speed = 1
+    }
+    return out
+  })
+  ok('膜から残液へ替わる間、どちらも描かれない画面がない', gap.every(g => g.seen > 10 && g.blank === 0 && g.wild === 0), JSON.stringify(gap.map(g => [g.k, g.seen, g.blank])))
+  ok('残液があるまま画質を替えても、形が壊れず消えない', gap.every(g => g.lost.every(([n, on]) => n === 0 && on)), JSON.stringify(gap.map(g => g.lost)))
+  // やり直し
+  const clean = await p.evaluate(async () => {
+    const t = window.toron; window.lay('part', 6); window.now.melt()
+    await new Promise(r => setTimeout(r, 900)); t.startGame(5); await new Promise(r => setTimeout(r, 300))
+    return { 面: t.stage.bonds.all.length, 首: t.stage.bonds.cores.length, 糸: t.view.threads.filter(q => q.mesh?.visible).length, 色: window.tint().used, 予定: t.audio.plans.length, 細部: t.audio.sticking.length, 記憶: t.audio.torn.size }
+  })
+  ok('やり直すと、触れていた時間・糸・混ざった色・音の予定が残らない', Object.values(clean).every(v => v === 0), JSON.stringify(clean))
+  // 8割の盤面に置いたまま
+  const full = await p.evaluate(async () => {
+    const t = window.toron, wait = ms => new Promise(r => setTimeout(r, ms)); t.startGame(7)
+    for (let y = 0; y < 5; y++) for (let z = 0; z < 4; z++) for (let i = 0; i < 2; i++) if (y < 4 || z < 3) { const b = t.game.board.add(y % 2 ? [[z, y, i * 2], [z, y, i * 2 + 1]] : [[i * 2, y, z], [i * 2 + 1, y, z]], (y * 3 + z + i) % 6); t.stage.place(b.id, b.cells, b.color) }
+    // 供給を止め、盤面だけを残す
+    if (t.game.piece) { t.stage.world.remove(t.game.piece.id); t.view.drop(t.game.piece.id); t.game.piece = null } t.game.phase = 'idle'
+    const at = () => [t.stage.bonds.all.length, t.audio.voices.size + t.audio.sticking.length + t.audio.pouring.length, t.view.gl.info.memory.geometries, t.view.gl.info.memory.textures]
+    await wait(3000); const a = at(), n = t.audio.stats.length + t.audio.fines.length; await wait(6000)
+    return { a, b: at(), 新しい音: t.audio.stats.length + t.audio.fines.length - n }
+  })
+  ok('約8割の盤面で触れ続けても、接触の記録・音源・描画の部品が増えず、音も鳴らない', JSON.stringify(full.a) === JSON.stringify(full.b) && full.a[0] > 60 && full.b[1] === 0 && full.新しい音 === 0, JSON.stringify(full))
+}
+
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['half']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['half']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

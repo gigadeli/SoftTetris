@@ -133,6 +133,36 @@ export const RESIDUE = {
   fade: 66, last: 24,     // 一つの粒と、最後に残る滴が薄れて消えるまで tick
 }
 
+/**
+ * 長く触れた塊どうしの融け合い。age は安定して面で触れてからの秒、長さはマス。
+ * 接触の経過は物理の刻みで進み、描画と音が同じ値を読む。盤面・衝突・得点には何も返さない。
+ */
+export const FUSE = {
+  // --- 触れているかの判定 ---
+  near: 0.05,             // 向かい合う面のすき間がこれより小さければ、触れている
+  slack: 0.3,             // 面に沿ったずれが、これを超えたら同じ面とはみなさない
+  calm: 2.2,              // 触れ始めとみなす、向かい合う面の相対速度の上限 マス/秒
+  hold: 0.03,             // これだけ続いて初めて、安定した接触と数える(秒)
+  grace: 0.12,            // 揺れで離れても、これまでは続いているとみなす(秒)
+  tear: 0.1,              // すき間がこれを超えたら、揺れではなく離れ始め
+  // --- 進み方 ---
+  shape: [[0, 0], [0.5, 0.02], [2, 0.44], [5, 0.86], [10, 1]] as const,     // 溝が埋まり、反射がつながる割合
+  clear: [[0, 0], [0.7, 0], [2, 0.3], [5, 0.8], [10, 1]] as const,          // 内側の合わせ目が見えなくなる割合
+  depth: [[0, 0], [0.6, 0], [2, 0.03], [5, 0.065], [10, 0.095]] as const,   // 色が片側へにじむ深さ
+  streak: [[0, 0], [1, 0], [2, 0.06], [5, 0.19], [10, 0.24]] as const,      // 色の筋が、にじみのさらに先へ入り込む長さ
+  late: 1.2,              // 片方の色が先に入り、もう片方が遅れて回り込む差(秒)
+  press: 0.5,             // 強く押し込まれた面ほど筋が長くなる割合
+  swirl: 0.9,             // うねりが収まるまでに模様が進む量(rad)
+  // --- 引き離されるとき ---
+  reach: [0.1, 0.56] as const,    // 切れるまでに伸びる長さ。弱い密着から、なじみきった密着まで
+  neck: [0.05, 0.17] as const,    // 首の太さ(半径)。同じく
+  bulge: 0.13,            // 首の根元で面が引かれる高さの上限
+  recoil: 0.26,           // 切れた首が両端へ戻るまで(秒)
+  relax: 0.1,             // 離れた面の溝が、元の丸みへ戻る速さの時定数(秒)
+  stain: 4.5,             // 離れたあと、端に残った色がなじんで薄れる時定数(秒)
+  threads: 5,             // 同時に描く首と糸の上限
+} as const
+
 /** 吸収(線形空間・1マスあたり)と散乱色。名前は果物の色。 */
 export const JELLIES = [
   { name: '水色', absorb: [2.7, 0.34, 0.42], scatter: [0.012, 0.55, 0.52] },
@@ -179,11 +209,13 @@ export type Quality = {
   seek: number
   /** 溶ける面を細かく割る */
   fineMelt: boolean
+  /** 融け合う色の地図の細かさ(1マスの分割数)と、細い筋まで描くか */
+  dye: number; veins: boolean
 }
 export const QUALITY: Record<QualityName, Quality> = {
-  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 4, loose: 4, pool: 14, seek: 7, grains: 12, fineMelt: true },
-  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 2, loose: 2, pool: 12, seek: 5, grains: 12, fineMelt: false },
-  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 1, pool: 9, seek: 4, grains: 9, fineMelt: true },
+  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 4, loose: 4, pool: 14, seek: 7, grains: 12, fineMelt: true, dye: 14, veins: true },
+  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 2, loose: 2, pool: 12, seek: 5, grains: 12, fineMelt: false, dye: 10, veins: true },
+  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 1, pool: 9, seek: 4, grains: 9, fineMelt: true, dye: 6, veins: false },
 }
 
 export const AUDIO = {
@@ -211,6 +243,36 @@ export const AUDIO = {
   meltLayer: 1.09,        // 同時に消える層が1つ増えるごとの倍率。3層で止め、+1.5 dBを超えない
   stick: 0.135,           // ゼリー同士が最初に離れ始めるときの粘り。ふつうの着地での大きさ
   stickLight: 0.068,      // 同じく、そっと置いたとき
+}
+
+/** 着地の主音の候補 [素材, 音量差をならす係数]。a〜e は以前からの実音、hit-* は低く丸い短い音 */
+export type HitTake = readonly [name: string, trim: number]
+/** スライムらしい鳴り分け。着地を先に決め、動きに合う細部を多くて一つだけ足す */
+export const SLIME = {
+  plan: 0.22,             // 着地の何秒前に、使う音を決めておくか。先回りの上限より長く取る
+  adopt: 0.06,            // 予定の着地と、実際の接触を同じ出来事とみなす差(秒)
+  both: 0.02,             // 予定と違う相手でも、同じ着地とみなす差(秒)
+  foresight: 0.945,       // 着く前の見積もりは実際の接触より強めに出るので、その分を引く
+  graze: 0.07,            // 着地のこれだけ前の弱いかすりは、その着地に任せる(秒)
+  light: [['a', 1.0], ['b', 1.35], ['hit-1', 0.40], ['hit-2', 0.38], ['hit-3', 0.38]] as HitTake[],
+  mid: [['c', 1.12], ['a', 1.1], ['d', 0.92], ['hit-4', 0.49], ['hit-2', 0.45]] as HitTake[],
+  full: [['e', 0.66], ['d', 0.92], ['a', 1.42], ['hit-5', 0.45], ['hit-6', 0.45]] as HitTake[],
+  heavy: [['e', 0.66], ['d', 0.92], ['hit-5', 0.43], ['hit-6', 0.49], ['hit-7', 0.43]] as HitTake[],
+  // --- 細部の大きさ。素材はどれも同じ大きさにそろえてある ---
+  stick: 0.13, stickLight: 0.045,   // 離れ始めの粘り
+  bubble: 0.13,           // 空気が一粒抜ける
+  crush: 0.16,            // 広く押し潰された粒の集まり
+  rub: 0.05,              // くっついたままずれる擦れ
+  snap: 0.075,            // 糸が切れる
+  stretch: 0.05,          // 引き離され始めの粘り
+  // --- 選ばれやすさ [何も足さない, 粘り, 離れ際, 気泡] ---
+  soft: [0.5, 0.3, 0.2, 0], firm: [0.3, 0.3, 0.2, 0.2], wide: [0.24, 0.24, 0.16, 0.36],
+  crushOdds: 0.6,         // 一度離れた塊が広く着いたとき、粒の集まりを選ぶ割合
+  crushArea: 1.5, crushPower: 0.42, apart: 3,   // その条件: 足の広さ、強さ、離れてからの秒数
+  bubbleLate: 0.05,       // 気泡の遅れのばらつき(秒)
+  meltQuiet: 0.5,         // 層が溶ける音が前に出ている間は、細部を足さない(秒)
+  tear: 0.06, rubGap: 0.4, snapGap: 0.25, settle: 0.25,     // 引き離されている間は細部を糸へ譲る。擦れと糸の間隔、着地のすぐ後は擦れを鳴らさない間(秒)
+  bond: 0.45,             // これより浅くしかなじんでいない面が離れても、糸の音は鳴らさない
 }
 
 /** 基準シーンの「もう一度」で、次のゼリーが姿を見せてから落ちるまで */

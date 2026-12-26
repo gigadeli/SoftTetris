@@ -4,7 +4,7 @@ import type { Axis } from '../game/types'
 import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
 import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
-import { landingsAhead, meltAhead } from './ahead'
+import { landingsAhead, meltAhead, sounding } from './ahead'
 import { Grip, type Point } from './grip'
 import { ICONS } from './icons'
 import { Stage, guideCells, guideMarks, occluders } from './stage'
@@ -43,6 +43,8 @@ export class App {
   readonly view = new JellyRenderer(this.canvas)
   readonly stage = new Stage(this.view)
   readonly toy = new Toy(this.stage)
+  /** 基準シーンの代わりに動かす、検証場の固定の盤面 */
+  bench: { follow(): void } | null = null
   readonly audio: JellyAudio
   game = new Game(1)
   screen: Screen = 'start'
@@ -108,6 +110,7 @@ export class App {
     $('hud').querySelector<HTMLElement>('.score')!.style.visibility = s === 'game' ? 'visible' : 'hidden'
     this.view.guide = 0
     this.guideKey = ''
+    this.bench = null
     this.audio.reset()
     this.grip.cancel()
     $('say').classList.remove('on')
@@ -416,10 +419,8 @@ export class App {
     if (this.screen === 'game') {
       if (this.half === 0) { this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece) }
       this.half ^= 1
-    } else this.toy.follow()
-    const c = this.stage.step()
-    // 接触のない刻みも渡す。予約だけして触れなかった声を、時間で引き取るため
-    if (this.speed === 1 && this.screen !== 'start') this.audio.feed(c)
+    } else (this.bench ?? this.toy).follow()
+    const c = sounding(this.audio, this.stage, this.speed === 1 && this.screen !== 'start')
     if (c.length) this.onContacts?.(c)
   }
 
