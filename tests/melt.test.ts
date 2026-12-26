@@ -283,7 +283,7 @@ describe('下から上へほどける', () => {
 
   it('潰れは溶ける前の高さだけで決まり、上下の順を保って、渡す前に一様へそろう', () => {
     for (const of of ['rear-corner', 'cascade', 'two-at-once'] as const) {
-      const S = at(of).sheets[0]!, out = new Float64Array(7), N = 40
+      const S = at(of).sheets[0]!, out = new Float64Array(8), N = 40
       for (let t = 0; t < FILM_END; t += 0.5) {
         S.flow(t)
         let back = 0, turned = 9, odd = 0, off = 0
@@ -300,6 +300,41 @@ describe('下から上へほどける', () => {
         expect(back, `t=${t}`).toBeLessThan(1e-9); expect(turned).toBeGreaterThan(0); expect(odd).toBeLessThan(1e-9); expect(off).toBeLessThan(1e-6)
       }
     }
+  })
+
+  it('横への移動の傾きは、高さを少し変えたときの差と合う。四隅でも辺でも', () => {
+    for (const of of ['rear-corner', 'two-at-once'] as const) {
+      const S = at(of).sheets[0]!, e = 1e-4, [m, a, b] = [0, 1, 2].map(() => new Float64Array(8)) as [Float64Array, Float64Array, Float64Array]
+      let steep = 0
+      for (const t of [3, 5, 8, 10, 13, 16, 20]) {
+        S.flow(t)
+        let far = 0
+        for (let o = 0; o < S.n * S.n; o++) for (let i = 1; i < 48; i++) {
+          const h = i / 48; S.fold(o, h, m); S.fold(o, h - e, a); S.fold(o, h + e, b)
+          far = Math.max(far, Math.abs((S.sideX(o, b) - S.sideX(o, a)) / (2 * e) - S.slantX(o, m)), Math.abs((S.sideZ(o, b) - S.sideZ(o, a)) / (2 * e) - S.slantZ(o, m)))
+          steep = Math.max(steep, Math.abs(S.slantX(o, m)))
+        }
+        expect(far, `t=${t}`).toBeLessThan(0.03)
+      }
+      expect(steep).toBeGreaterThan(0.4)
+    }
+  })
+
+  it('四隅の気泡と光の粒は、同じ高さの液面と同じだけ横へ動く', () => {
+    const was = MELT.hemRound, m = at('rear-corner'), S = m.sheets[0]!, out = [0, 0, 0, 0]
+    // 丸めの有無の差だけを取り出して比べる
+    const pose = (round: number, t: number) => {
+      MELT.hemRound = round; m.update(t)
+      return m.films.map(f => { const p: number[] = []; for (let v = 0; v < f.verts; v++) if (f.up[v]! < 0.06) { S.carry(S.X[f.node[v]! % S.n]!, S.y0 + 0.03 * S.tall, S.X[Math.floor(f.node[v]! / S.n)]!, out); p.push(f.mesh.pos[v * 3]!, f.mesh.pos[v * 3 + 2]!, out[0]!, out[2]!) } return p })
+    }
+    try {
+      for (const t of [8, 10, 13]) {
+        const a = pose(0, t), b = pose(was, t)
+        let moved = 0, off = 0
+        a.forEach((p, i) => { for (let k = 0; k < p.length; k += 4) for (const q of [0, 1]) { const film = b[i]![k + q]! - p[k + q]!, dust = b[i]![k + 2 + q]! - p[k + 2 + q]!; moved = Math.max(moved, Math.abs(film)); off = Math.max(off, Math.abs(film - dust)) } })
+        expect(moved, `t=${t}`).toBeGreaterThan(0.08); expect(off, `t=${t}`).toBeLessThan(1e-5)
+      }
+    } finally { MELT.hemRound = was }
   })
 
   it('裾の広がりは、隣り合う断片の境に隙間を作らない', () => {

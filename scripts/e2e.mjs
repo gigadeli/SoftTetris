@@ -1044,10 +1044,62 @@ async function mix() {
   ok('約8割の盤面で触れ続けても、接触の記録・音源・描画の部品が増えず、音も鳴らない', JSON.stringify(full.a) === JSON.stringify(full.b) && full.a[0] > 60 && full.b[1] === 0 && full.新しい音 === 0, JSON.stringify(full))
 }
 
+/** 置いていない間の小さな音。間を詰めた値に替え、実際の描画と音の時計で確かめる */
+async function idle() {
+  const p = await open({ viewport: { width: 700, height: 560 } }, '?lab')
+  await p.keyboard.press('Shift'); await p.waitForFunction(() => window.toron.audio.ready)
+  await p.evaluate(async () => {
+    const t = window.toron, { IDLE } = await import('/src/tuning.ts')
+    window.wait = ms => new Promise(r => setTimeout(r, ms)); window.IDLE = IDLE
+    IDLE.first = [0.4, 0.4]; IDLE.gap = [1, 1]; IDLE.widen = 0; IDLE.twice = 1; IDLE.apart = [0.11, 0.11]
+    t.startGame(7)
+  })
+  await hold(p)
+  const empty = await p.evaluate(async () => { await wait(1500); return window.toron.audio.idles.length })
+  await p.evaluate(() => window.toron.game.release(false)); await p.waitForFunction(() => window.toron.game.phase !== 'hold'); await hold(p)
+  // 一粒目が鳴る直前から描画を0.14秒ふさぐ。遅れを取り戻す1回の描画で、二粒の時刻がまとめて過ぎる
+  const r = await p.evaluate(async () => {
+    const t = window.toron, q = t.audio
+    await wait(6000)
+    const calm = q.idles.slice()
+    q.idles.length = 0
+    let jams = 0, last = null
+    const loop = () => {
+      const left = q.idle.next === null ? 9 : q.idle.next - t.stage.world.time
+      if (left < 0.02 && q.idle.next !== last) { last = q.idle.next; jams++; const e = performance.now() + 140; while (performance.now() < e); }
+      if (!window.done) requestAnimationFrame(loop)
+    }
+    requestAnimationFrame(loop); await wait(9000); window.done = true
+    const gaps = l => l.flatMap((s, i) => (s.second && i ? [+(s.ctxSec - l[i - 1].ctxSec).toFixed(3)] : []))
+    return { ふつう: gaps(calm), 詰まり: gaps(q.idles), ふさいだ回数: jams }
+  })
+  ok('空の箱では、小さな音は鳴らない', empty === 0, String(empty))
+  ok('描画が追いついていれば、二粒は決めた間で続く', r.ふつう.length >= 3 && r.ふつう.every(d => d >= 0.109 && d <= 0.165), JSON.stringify(r.ふつう))
+  ok('二粒の時刻を1回の描画でまとめて過ぎても、二粒は重ならない', r.ふさいだ回数 >= 5 && r.詰まり.every(d => d >= 0.109 && d <= 0.165), JSON.stringify(r))
+  // 予定が残ったまま刻みが止まる経路。速度0、足した音の切り替え、一時停止
+  for (const [name, off, on] of [['速度0', ['#lspeed', '0'], ['#lspeed', '1']], ['小さな音のなし・あり', ['#lidle', '1'], ['#lidle', '']]]) {
+    const s = await p.evaluate(async ([off, on]) => {
+      const t = window.toron, q = t.audio, pick = ([id, v]) => { const e = document.querySelector(id); e.value = v; e.dispatchEvent(new Event('change')) }
+      IDLE.first = [0.4, 0.4]; IDLE.apart = [0.19, 0.19]
+      const n = q.idles.at(-1); while (q.idles.at(-1) === n || !q.idle.pair) await wait(2)
+      const last = q.idles.at(-1); IDLE.first = [3, 3]
+      if (off[0] === '#lidle') pick(['#lspeed', '0'])
+      const before = t.stage.world.time; pick(off)
+      const left = [q.idle.pair, q.idle.next], cut = last.cut !== undefined || !q.idling.length
+      await wait(300); const held = off[0] === '#lidle' || t.stage.world.time - before < 0.02
+      pick(on); pick(['#lspeed', '1'])
+      const from = t.stage.world.time; await wait(1500); const quiet = q.idles.at(-1) === last
+      while (q.idles.at(-1) === last && t.stage.world.time - from < 6) await wait(20)
+      return { left, cut, held, quiet, 次まで: +(q.idles.at(-1).sec - from).toFixed(2) }
+    }, [off, on])
+    ok(`検証画面の${name}: その場で引いて予定を捨て、戻すと静かな間を取り直す`, s.left.every(v => v === null) && s.cut && s.held && s.quiet && s.次まで >= 2.95 && s.次まで < 3.5, JSON.stringify(s))
+  }
+}
+
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, score, tabs, wall, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['half'], ['score', 'tabs', 'wall'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

@@ -115,12 +115,105 @@ describe('置いていない間の小さな音', () => {
     for (const s of small(m)) expect(Math.min(s.stop, s.from + s.end)).toBeLessThan(hit)
   })
 
+  it('刻みが何個まとめて進んでも、二粒は同時に鳴らず、遅れすぎた分は鳴らさず、一粒目の時刻も変わらない', () => {
+    const spot = { key: '1', pair: [1], point: [0, 0, 0] as const, weight: 1, face: true }
+    /** 遊びの時刻は1刻みずつ、音の時計は every 刻みごとにまとめて進める */
+    const run = (every: number, shift: number) => {
+      const q = new Idle(), firsts: number[] = [], gap: number[] = []
+      let from = 0
+      for (let n = 0; n < 120 * 1800; n++) {
+        const now = (Math.floor((n + shift) / every) * every) / 120, g = q.step(n / 120, now, true, () => true, () => [spot])
+        if (g?.second) gap.push(now - from); else if (g) { from = now; firsts.push(n) }
+      }
+      return { firsts, gap }
+    }
+    const plain = run(1, 0)
+    expect(plain.gap.length).toBeGreaterThan(10)
+    for (const every of [2, 4, 6, 8, 12, 16]) for (const shift of [0, 1, every >> 1, every - 1]) {
+      const r = run(every, shift)
+      expect(r.firsts).toEqual(plain.firsts)
+      for (const d of r.gap) { expect(d, `${every}刻みずつ`).toBeGreaterThan(IDLE.apart[0] - 1e-6); expect(d).toBeLessThan(IDLE.apart[1] + IDLE.late + 1e-6) }
+      // 20 fps までなら、一つも見送らない
+      if (every <= 6) expect(r.gap.length).toBe(plain.gap.length)
+    }
+  })
+
+  it('本番の経路でも、16刻みずつの描画で二粒が重ならない', async () => {
+    // 毎回、1回の描画に収まる短い間で二粒を続ける
+    const { twice, apart } = IDLE; Object.assign(IDLE, { twice: 1, apart: [0.08, 0.09] })
+    const m = await calm('bridge', { every: 16, shift: 5 }); m.until(thinking(m)); wait(m, 150); Object.assign(IDLE, { twice, apart })
+    const at = small(m).map(s => s.from)
+    expect(m.a.idles.filter(s => s.second).length).toBeGreaterThan(2)
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThan(0.079)
+  }, 30000)
+
+  it('一粒目の直後に16刻みがまとめて来ても、二粒目は音の時計で間を空けてから鳴る', async () => {
+    const m = await double(), n = small(m).length, first = small(m).at(-1)!, pass = m.ctx.pass
+    m.ctx.pass = () => {}
+    for (let i = 0; i < 16; i++) m.step()
+    m.ctx.pass = pass
+    expect(small(m).length).toBe(n)
+    m.until(() => small(m).length > n || inner(m).idle.pair === null, 60)
+    expect(small(m).length).toBe(n + 1); expect(small(m).at(-1)!.from - first.from).toBeGreaterThan(0.079)
+  })
+
+  for (const act of ['落とす', '止める'] as const) it(`まとめて進んだ刻みの後で${act}と、待たせていた二粒目は鳴らない`, async () => {
+    const m = await double(), n = small(m).length, pass = m.ctx.pass
+    m.ctx.pass = () => {}
+    for (let i = 0; i < 16; i++) m.step()
+    m.ctx.pass = pass
+    if (act === '落とす') m.t.g.release(false); else { m.pause(300); m.resume() }
+    for (let i = 0; i < 120 * 2.9; i++) m.step()
+    expect(small(m).length).toBe(n); expect(m.a.idles.at(-1)!.cut).toBeDefined()
+  })
+
+  it('音だけが先へ進んで遅れすぎた二粒目は、捨てる', async () => {
+    const m = await double(), n = small(m).length
+    m.ctx.pass(0.4); for (let i = 0; i < 60; i++) m.step()
+    expect(small(m).length).toBe(n); expect(inner(m).idle.pair).toBeNull()
+  })
+
+  it('同じ瞬間に始まった二つでも、引いた記録はそれぞれに残る', async () => {
+    const m = await calm('bridge'); m.until(thinking(m)); m.until(() => small(m).length > 0, 120 * 10)
+    const q = m.a as unknown as { idling: { from: number; end: number; fading?: boolean; stat: { cut?: number } }[] }, l = q.idling[0]!
+    const twin = { ...l, stat: { cut: undefined } }; q.idling.push(twin)
+    m.a.dropIdle()
+    expect(l.stat.cut).toBeDefined(); expect(twin.stat.cut).toBeDefined()
+  })
+
+  it('読めた素材が少なくても鳴り続け、読めるようになれば元へ戻る', () => {
+    const spot = { key: '1', pair: [1], point: [0, 0, 0] as const, weight: 1, face: false }, names = [...IDLE.pop, ...IDLE.ooze].map(([n]) => n)
+    const run = (q: Idle, have: readonly string[], from: number, sec = 180) => { const out: string[] = []; for (let t = from; t < from + sec; t += 1 / 120) { const g = q.step(t, t, true, n => have.includes(n), () => [spot]); if (g) out.push(g.name) } return out }
+    expect(run(new Idle(), [], 0)).toEqual([])
+    // 同じ素材は続けないので、一種類だけなら一度で止まる
+    expect(run(new Idle(), names.slice(0, 1), 0).length).toBe(1)
+    const usual = run(new Idle(), names, 0).length
+    for (const n of [2, 3]) {
+      const heard = run(new Idle(), names.slice(0, n), 0)
+      expect(Math.abs(heard.length - usual), `${n}種`).toBeLessThanOrEqual(3); expect(new Set(heard).size).toBe(n)
+      for (let i = 1; i < heard.length; i++) expect(heard[i]).not.toBe(heard[i - 1])
+    }
+    const q = new Idle(); run(q, names.slice(0, 1), 0)
+    const back = run(q, names, 180); expect(back.length).toBeGreaterThan(8)
+    for (let i = 2; i < back.length; i++) expect([back[i - 1], back[i - 2]]).not.toContain(back[i])
+  })
+
+  it('検証用に切ると、その場で引いて予定も捨て、入れ直しても古い二粒目は出ない', async () => {
+    const m = await double(), n = small(m).length, last = small(m).at(-1)!
+    // 刻みを進めずに切り替える
+    m.a.hushed = true
+    expect(inner(m).idle.pair).toBeNull(); expect(inner(m).idle.next).toBeNull(); expect(last.stop).toBeLessThan(m.ctx.currentTime + 0.1)
+    m.a.hushed = false
+    for (let i = 0; i < 120 * 2.9; i++) m.step()
+    expect(small(m).length).toBe(n)
+  })
+
   it('二粒目の前に相手がいなくなっていれば、鳴らさない', () => {
     const spot = (key: string) => ({ key, pair: [1], point: [0, 0, 0] as const, weight: 1, face: true }), odds = IDLE.twice
     IDLE.twice = 1
     for (const stays of [true, false]) {
       const q = new Idle(); let t = 0, n = 0
-      const run = (key: string, until: () => boolean) => { while (!until()) { t += 1 / 120; if (q.step(t, true, () => true, () => [spot(key)])) n++ } }
+      const run = (key: string, until: () => boolean) => { while (!until()) { t += 1 / 120; if (q.step(t, t, true, () => true, () => [spot(key)])) n++ } }
       run('a', () => n === 1); const at = t
       run(stays ? 'a' : 'b', () => t > at + 0.3)
       expect(n).toBe(stays ? 2 : 1)

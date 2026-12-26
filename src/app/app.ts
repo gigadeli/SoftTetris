@@ -60,8 +60,10 @@ export class App {
   screen: Screen = 'start'
   paused = false
   over = false
-  /** 再生速度。1以外は原因調査用で、音を止める */
-  speed = 1
+  /** 再生速度。1以外は原因調査用で、音を止める。0では刻みが進まないので、小さな音は変えたその場で引く */
+  get speed(): number { return this.pace }
+  set speed(v: number) { this.pace = v; if (v !== 1) this.audio.dropIdle() }
+  private pace = 1
   saved = load()
   readonly frameTimes: number[] = []
   /** ならした描画間隔。音の先回りの見積もりに使う */

@@ -38,7 +38,7 @@ export const loosened = (h: number, t: number): number => ease(MELT.climb * h, M
 const flared = (t: number): number => ease(MELT.hemAt[0], MELT.hemAt[1], t) * (1 - ease(MELT.hemAt[2], MELT.hemAt[3], t))
 /** ほどけた所が潰れる割合の上限。これより下げると、上下の順が入れ替わりかねない */
 const CRUSH = 0.93
-const BINS = 48, COLS = 7, GRIP = 0.24
+const BINS = 48, COLS = 8, GRIP = 0.24
 
 // 回転体の分割
 const RINGS = 20, SEGS = 14
@@ -63,7 +63,7 @@ class Sheet {
   readonly sag: Float64Array
   /** 溶け始めの遅れ、壁への近さ、糸に引かれる強さ */
   private lag: Float64Array; private wall: Float64Array; private pull: Float64Array
-  /** 高さごとの [ほどけた割合を底から積み上げたもの, その高さのほどけ, 横へ流れた割合, その傾き, 引っ込み, その傾き, 四隅の丸め] */
+  /** 高さごとの [ほどけた割合を底から積み上げたもの, その高さのほどけ, 横へ流れた割合, その傾き, 引っ込み, その傾き, 四隅の丸め, その傾き] */
   private readonly table = new Float64Array((BINS + 1) * COLS)
   private readonly squash: Float64Array
   /** 壁から内向きの距離。上の輪郭だけがこの向きへ引っ込み、裾との差になる */
@@ -360,7 +360,7 @@ class Sheet {
   }
 
   /**
-   * 溶ける前の高さ h が、いまの厚みの中のどこに来るか。out は [高さの割合, その場所の縦の伸び, 横へ流れた割合, その傾き, 引っ込み, その傾き, 四隅の丸め]。
+   * 溶ける前の高さ h が、いまの厚みの中のどこに来るか。out は [高さの割合, その場所の縦の伸び, 横へ流れた割合, その傾き, 引っ込み, その傾き, 四隅の丸め, その傾き]。
    * 上面の高さは変えずに、沈んだ分を先にほどけた下の方へ多く配る。溶ける前の高さだけから決まるので、沈んだ所が続けて溶けることはない。
    */
   fold(o: number, h: number, out: Float64Array): void {
@@ -368,8 +368,14 @@ class Sheet {
     const u = h <= 0 ? 0 : h >= 1 ? BINS : h * BINS, i = u >= BINS ? BINS - 1 : u | 0, f = u - i, p = i * COLS, q = p + COLS, g = 1 - f
     if (h < 0 || h > 1) { out[0] = h; out[1] = 1 } else { out[0] = (h - a * (T[p]! * g + T[q]! * f)) * all; out[1] = (1 - a * (T[p + 1]! * g + T[q + 1]! * f)) * all }
     out[2] = T[p + 2]! * g + T[q + 2]! * f; out[3] = T[p + 3]! * g + T[q + 3]! * f
-    out[4] = T[p + 4]! * g + T[q + 4]! * f; out[5] = T[p + 5]! * g + T[q + 5]! * f; out[6] = T[p + 6]! * g + T[q + 6]! * f
+    out[4] = T[p + 4]! * g + T[q + 4]! * f; out[5] = T[p + 5]! * g + T[q + 5]! * f; out[6] = T[p + 6]! * g + T[q + 6]! * f; out[7] = T[p + 7]! * g + T[q + 7]! * f
   }
+  /** fold で求めた高さの、横への移動。液面の頂点も、気泡も、光の計算の粒も、同じ式で動かす */
+  sideX(o: number, m: Float64Array): number { return this.dx[o]! * m[2]! + this.inX[o]! * m[4]! + this.nookX[o]! * m[6]! }
+  sideZ(o: number, m: Float64Array): number { return this.dz[o]! * m[2]! + this.inZ[o]! * m[4]! + this.nookZ[o]! * m[6]! }
+  /** その移動の、高さに対する傾き。法線に使う */
+  slantX(o: number, m: Float64Array): number { return this.dx[o]! * m[3]! + this.inX[o]! * m[5]! + this.nookX[o]! * m[7]! }
+  slantZ(o: number, m: Float64Array): number { return this.dz[o]! * m[3]! + this.inZ[o]! * m[5]! + this.nookZ[o]! * m[7]! }
   /** この時刻の、高さごとの値を並べる。頂点ごとに求め直すと重いので、フレームに一度だけ */
   private rack(t: number): void {
     const { table: T } = this, stick = 1 - ease(MELT.climb, FILM_END - 5, t), out = flared(t), [p, q] = MELT.hemHigh
@@ -377,10 +383,11 @@ class Sheet {
       const h = i / BINS, w = loosened(h, t), s = Math.min(1, Math.max(0, (h - p) / (q - p))), hem = MELT.hem * out
       T[k] = i ? T[k - COLS]! + loosened(h - 0.5 / BINS, t) / BINS : 0; T[k + 1] = w
       // 底は支持面に粘りつき、そのすぐ上のほどけた所から流れ出す。薄くなるにつれて、上下がそろって動く
-      T[k + 2] = mix(1, ease(0, GRIP, h) * w, stick); T[k + 3] = h < GRIP ? (stick * w * 6 * (h / GRIP) * (1 - h / GRIP)) / GRIP : 0
+      const r = Math.min(1, Math.max(0, (t - MELT.climb * h) / MELT.loosen)), dw = (-6 * r * (1 - r) * MELT.climb) / MELT.loosen, grip = ease(0, GRIP, h)
+      T[k + 2] = mix(1, grip * w, stick); T[k + 3] = stick * (grip * dw + (h < GRIP ? (w * 6 * (h / GRIP) * (1 - h / GRIP)) / GRIP : 0))
       T[k + 4] = hem * s * s * (3 - 2 * s); T[k + 5] = (hem * 6 * s * (1 - s)) / (q - p)
       // 上の角はもともと丸いので、四隅は裾だけを丸める
-      T[k + 6] = MELT.hemRound * out * (1 - s * s * (3 - 2 * s))
+      T[k + 6] = MELT.hemRound * out * (1 - s * s * (3 - 2 * s)); T[k + 7] = (-MELT.hemRound * out * 6 * s * (1 - s)) / (q - p)
     }
   }
   /** 上の角がほどけるまでの遅れを、高さに掛ける割合。糸の付け根だけは、引かれて先にぬれる */
@@ -390,7 +397,7 @@ class Sheet {
   carry(x: number, y: number, z: number, out: number[]): void {
     const o = this.at(this.index(Math.min(4, Math.max(0, x))), this.index(Math.min(4, Math.max(0, z)))), v = Math.min(1, Math.max(0, (y - this.y0) / this.tall)), h = this.top[o]! - this.bot[o]!
     this.fold(o, v, FOLD)
-    out[0] = x + this.dx[o]! * FOLD[2]! + this.inX[o]! * FOLD[4]!; out[1] = this.y0 + this.bot[o]! + FOLD[0]! * h; out[2] = z + this.dz[o]! * FOLD[2]! + this.inZ[o]! * FOLD[4]!
+    out[0] = x + this.sideX(o, FOLD); out[1] = this.y0 + this.bot[o]! + FOLD[0]! * h; out[2] = z + this.sideZ(o, FOLD)
     out[3] = this.wet[o]! > 0 ? h / this.tall : 0
   }
 }
@@ -738,7 +745,7 @@ export class Melt {
 
   private pourFilm(f: Film, t: number): void {
     const { sheet: s, P, N, relax, fill, snug, drift, weld, up: high, node, top, mesh, verts } = f, { pos, nor } = mesh, lay = mesh.lay!
-    const fit = (1 - MELT.lip) * ease(MELT.gather[0] - 1, MELT.gather[1] + 3, t), go0 = 6 * (1 - Math.exp(-t / 3)), [c0, c1] = MELT.corner, { bot, thick, dx, dz, bx, bz, tx, tz, y0, tall, inX, inZ, nookX, nookZ } = s, m = FOLD, E = EASED
+    const fit = (1 - MELT.lip) * ease(MELT.gather[0] - 1, MELT.gather[1] + 3, t), go0 = 6 * (1 - Math.exp(-t / 3)), [c0, c1] = MELT.corner, { bot, thick, bx, bz, tx, tz, y0, tall } = s, m = FOLD, E = EASED
     // 角と溝のほどけは、溶ける前の高さの分だけ遅らせた時計で進める。体ごとの沈みとは別に効く
     for (let i = 0; i <= BINS; i++) { const u = t - (MELT.climb * i) / BINS; E[i * 3] = ease(c0, c1, u); E[i * 3 + 1] = MELT.lip * ease(c0 + 2, c1 + 2, u) + fit; E[i * 3 + 2] = ease(0, 9, u) }
     for (let v = 0, k = 0; v < verts; v++, k += 3) {
@@ -751,14 +758,14 @@ export class Melt {
       const h = (y - y0) / tall
       s.fold(o, h, m)
       const g0 = m[0]!, rise = s.top[o]! - bot[o]!
-      pos[k] = x + dx[o]! * m[2]! + inX[o]! * m[4]! + nookX[o]! * m[6]!; pos[k + 2] = z + dz[o]! * m[2]! + inZ[o]! * m[4]! + nookZ[o]! * m[6]!
+      pos[k] = x + s.sideX(o, m); pos[k + 2] = z + s.sideZ(o, m)
       pos[k + 1] = y0 + bot[o]! + g0 * rise
       const l4 = v * 4
       lay[l4] = h < 0.02 ? -1 : thick[o]!; lay[l4 + 1] = g0 * thick[o]!; lay[l4 + 2] = pos[k]!; lay[l4 + 3] = pos[k + 2]!
       // 溝が埋まった色の境目は上を向き、隣と同じ傾きになって反射がつながる
       const j = top[v]! * full, a = N[k]! * (1 - j), b = N[k + 1]! + (1 - N[k + 1]!) * j, c = N[k + 2]! * (1 - j)
       // その高さで縦に潰れた分と、裾へ向かって横へずれた分だけ向きを変え、底と上面の傾きに沿わせる
-      const lx = dx[o]! * m[3]! + inX[o]! * m[5]!, lz = dz[o]! * m[3]! + inZ[o]! * m[5]!
+      const lx = s.slantX(o, m), lz = s.slantZ(o, m)
       const up = (b * tall - a * lx - c * lz) / Math.max(0.03, thick[o]! * m[1]!)
       const nx = a - up * (bx[o]! * (1 - g0) + tx[o]! * g0), nz = c - up * (bz[o]! * (1 - g0) + tz[o]! * g0)
       const l = 1 / Math.sqrt(nx * nx + up * up + nz * nz || 1)

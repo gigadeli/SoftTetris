@@ -96,7 +96,7 @@ type Voice = {
   stat: AudioStat
 }
 /** 途中で引ける、鳴らしっぱなしの音。from は鳴り始め。溶ける音は、どの波のものかを覚えておく */
-type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number; wave?: Wave; fading?: boolean }
+type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number; wave?: Wave; fading?: boolean; stat?: IdleStat }
 /**
  * 1回の消去で鳴らす溶ける音。予約から画面の消去までをまたいで持ち、途中で止めても1波に1回だけ、同じ素材で鳴らす。
  * set は予約したか鳴らした(時計が止まっている間に過ぎて、もう鳴らさないものも含む)、shown は画面でもう消えた。
@@ -128,8 +128,10 @@ export class JellyAudio {
   melts: MeltStat[] = []
   fines: FineStat[] = []
   idles: IdleStat[] = []
-  /** 開発用: 置いていない間の小さな音だけを切る */
-  hushed = false
+  /** 開発用: 置いていない間の小さな音だけを切る。切ったときは、鳴っている分も予定もすぐ捨てる */
+  get hushed(): boolean { return this.hushing }
+  set hushed(on: boolean) { this.hushing = on; if (on) this.dropIdle() }
+  private hushing = false
   /** 開発用: すべてを以前の音に戻す */
   classic = false
   private bank = new Map<string, AudioBuffer>()
@@ -695,26 +697,29 @@ export class JellyAudio {
    * ほかの音が一つでも動いていれば譲り、見送った分をあとで鳴らすことはしない
    */
   murmur(play: boolean, sec: number, spots: () => readonly Spot[]): void {
-    if (IDLE.gain <= 0 || this.hushed || this.classic || !this.live() || !this.level()) { this.idle.clear(); this.still(IDLE.fade); return }
+    if (IDLE.gain <= 0 || this.hushed || this.classic || !this.live() || !this.level()) { this.dropIdle(); return }
     const calm = play && !this.plans.length && !this.voiceCount && !this.pouring.length && !this.sticking.length
     if (!calm) this.still(IDLE.fade)
-    const g = this.idle.step(sec, calm, n => this.bank.has(n), spots)
+    const now = this.now, g = this.idle.step(sec, now, calm, n => this.bank.has(n), spots)
     if (!g) return
-    const ctx = this.ctx!, now = this.now, buf = this.bank.get(g.name)!, place = this.listen(g.spot.point), level = g.level * g.trim * (1 - 0.2 * place.depth)
+    const ctx = this.ctx!, buf = this.bank.get(g.name)!, place = this.listen(g.spot.point), level = g.level * g.trim * (1 - 0.2 * place.depth)
     const src = ctx.createBufferSource(), gain = ctx.createGain(), pan = ctx.createStereoPanner(), send = ctx.createGain()
     src.buffer = buf; src.playbackRate.value = g.rate; gain.gain.value = level
     pan.pan.value = place.pan * AUDIO.panMax; send.gain.value = IDLE.room
     src.connect(gain).connect(pan).connect(this.aside); pan.connect(send).connect(this.room)
     src.start(now)
-    this.hold(this.idling, { src, gain, from: now, end: now + buf.duration / g.rate }, () => { pan.disconnect(); send.disconnect() })
-    this.idles.push({ name: g.name, sec, ctxSec: now, level, spot: g.spot.key, second: g.second })
+    const stat: IdleStat = { name: g.name, sec, ctxSec: now, level, spot: g.spot.key, second: g.second }
+    this.hold(this.idling, { src, gain, from: now, end: now + buf.duration / g.rate, stat }, () => { pan.disconnect(); send.disconnect() })
+    this.idles.push(stat)
     if (this.idles.length > 64) this.idles.shift()
   }
+  /** 足した小さな音だけを短く引き、予定も捨てる。次は静かな間を取り直してから鳴る */
+  dropIdle(): void { this.idle.clear(); this.still(IDLE.fade) }
   /** 足した小さな音だけを、短く引く */
   private still(sec: number): void {
     const now = this.now, on = this.idling.filter(l => !l.fading && l.end > now)
     if (!on.length) return
-    for (const l of on) { l.fading = true; const s = this.idles.find(q => q.ctxSec === l.from); if (s) s.cut = now }
+    for (const l of on) { l.fading = true; l.stat!.cut = now }
     this.fade(on, sec, now)
   }
 
