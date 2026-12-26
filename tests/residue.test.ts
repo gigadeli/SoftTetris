@@ -131,31 +131,34 @@ describe('解放のあとに残る液', () => {
   })
 
   it('箱の壁まで届いた所も含めて、面がいつも閉じている', () => {
-    // 二つの三角形が、向かい合わせに一度ずつ使う辺だけでできていること
-    let edges = 0, touching = 0
+    // どの辺も、向かい合う二つの三角形が、逆向きに一度ずつ使っていること。同じ面が重なっていても見つける
+    let edges = 0
     for (const [id, pushed] of [['rear-corner', false], ['cascade', false], ['rear-corner', true]] as const) {
-      const t = released(id)
+      const t = released(id), touched = new Set<string>()
       // ふつうの流れでは壁に届くか届かないかなので、壁と角へ確実に寄せた場面も通す
       const brim = (): void => {
         const { swarm: s } = t.residue, R = RESIDUE.wall, l = t.residue.levels.findIndex(q => q.live > 0), g = t.residue.levels[l]!.ground
         for (let i = 0; i < 16; i++) for (const [x, z] of [[R, i / 4 + 0.1], [4 - R, i / 4 + 0.1], [i / 4 + 0.1, R], [i / 4 + 0.1, 4 - R]] as const) if (g.firm[cellOf(x, z)] && g.solid[cellOf(x, z)]! < 0.05) for (let q = 0; q < 2; q++) s.add(x, z, l, i % 6, 0.5, 1, RULES.squeezeTicks + RESIDUE.life, t.residue.waves[0]!.id)
+        for (const x of [R, 4 - R]) for (const z of [R, 4 - R]) for (let q = 0; q < 30; q++) s.add(x, z, l, q % 6, 0.5, 1, RULES.squeezeTicks + RESIDUE.life, t.residue.waves[0]!.id)
       }
       for (let k = 0; k < 350; k += 10) {
         if (pushed && k === 60) brim()
         for (const y of t.residue.shape(1)) {
-          const m = t.residue.levels[y]!.mesh!, open = new Map<string, number>(), at = (v: number) => [0, 1, 2].map(q => m.pos[v * 3 + q]!.toFixed(4)).join()
-          for (let i = 0; i < m.count; i += 3) for (let e = 0; e < 3; e++) {
-            const a = at(m.index[i + e]!), b = at(m.index[i + (e + 1) % 3]!)
-            if (a !== b) { const q = a < b ? `${a}|${b}` : `${b}|${a}`; open.set(q, (open.get(q) ?? 0) + (a < b ? 1 : -1)) }
+          const m = t.residue.levels[y]!.mesh!, open = new Map<string, [number, number]>(), at = (v: number) => [0, 1, 2].map(q => m.pos[v * 3 + q]!.toFixed(4)).join()
+          for (let i = 0; i < m.count; i += 3) {
+            const c = [0, 1, 2].map(e => at(m.index[i + e]!))
+            if (new Set(c).size < 3) continue   // つぶれて線になった三角形
+            for (let e = 0; e < 3; e++) { const a = c[e]!, b = c[(e + 1) % 3]!, q = a < b ? `${a}|${b}` : `${b}|${a}`, n = open.get(q) ?? [0, 0]; n[a < b ? 0 : 1]++; open.set(q, n) }
           }
-          for (const [q, v] of open) if (v) throw new Error(`${id} ${k} tick 高さ${y}: ${q} が開いている`)
+          for (const [q, n] of open) if (n[0] !== 1 || n[1] !== 1) throw new Error(`${id} ${k} tick 高さ${y}: ${q} を ${n} 回使っている`)
           edges += open.size
-          for (let v = 0; v < m.verts * 4; v += 4) if (m.lay[v + 1] === 0 && [0, 4].some(w => m.lay[v + 2] === w || m.lay[v + 3] === w)) touching++
+          for (let v = 0; v < m.verts * 4; v += 4) if (m.lay[v + 1] === 0) { const x = m.lay[v + 2]!, z = m.lay[v + 3]!, a = x === 0 || x === 4, b = z === 0 || z === 4; if (a) touched.add(`x${x}`); if (b) touched.add(`z${z}`); if (a && b) touched.add(`角${x}${z}`) }
         }
         run(t, 10)
       }
+      if (pushed) for (const w of ['x0', 'x4', 'z0', 'z4', '角00', '角04', '角40', '角44']) expect(touched).toContain(w)
     }
-    expect(edges).toBeGreaterThan(100000); expect(touching).toBeGreaterThan(0)
+    expect(edges).toBeGreaterThan(100000)
   }, 20000)
 
   it('溶けている間の色は、粒の届かない箱の角や壁ぎわでも抜けない', () => {
@@ -235,7 +238,37 @@ describe('残液の水っぽさ', () => {
     seen.forEach((v, k) => { if (k) { expect(v).toBeGreaterThanOrEqual(seen[k - 1]!); expect(v - seen[k - 1]!).toBeLessThan(0.1) } })
     expect(seen[Math.round(RESIDUE.thin.over * HZ) + 2]).toBe(1)
   })
-  it('厚みは縁の値の比まで、飛ばずに薄くなる。重なった新しい波は、膜の厚みから始まる', () => {
+  it('新しい波が重なっても、移り方は波ごとに別。重なる所の厚みは、その間に収まる', () => {
+    const t = released('cascade', 2), r = t.residue, s = r.swarm, at = { 始: 0, 途中: 0, 終: 0 }, spots = { 新しい: 0, 重なり: 0 }
+    expect(r.waves).toHaveLength(2)
+    const [one, two] = r.waves.map(w => w.id)
+    while (r.waves[1]!.t <= FILM_END) t.tick()
+    for (let k = 0; k < 30; k++, t.tick()) {
+      const now = new Map<number, Set<number>>([[one!, new Set()], [two!, new Set()]])
+      for (let i = 0; i < s.n; i++) now.get(s.wave[i]!)!.add(s.thin[i]!)
+      expect([...now.get(one!)!]).toEqual([1]); expect(now.get(two!)!.size).toBe(1)
+      const v = [...now.get(two!)!][0]!; if (v === 0) at.始++; else if (v < 1) at.途中++; else at.終++
+      // 同じ形のまま、全部が膜の厚みの場合と、全部が残液の厚みの場合を作って比べる
+      const keep = s.thin.slice(), read = () => new Map(r.shape(1).map(y => [y, r.levels[y]!.mesh!.thick.slice()] as const))
+      const real = read(); s.thin.fill(0); const film = read(); s.thin.fill(1); const loose = read(); s.thin.set(keep)
+      for (const [y, a] of real) {
+        const { field: { phi, X }, n } = r.levels[y]!.mesh!
+        for (let o = 0; o < n * n; o += 7) {
+          const gap = film.get(y)![o]! - loose.get(y)![o]!
+          if (phi[o]! < SHORE || gap < 1e-3) continue
+          const x = X[o % n]!, z = X[(o / n) | 0]!, f = (film.get(y)![o]! - a[o]!) / gap, by = new Set<number>()
+          for (let i = 0; i < s.n; i++) if (s.lv[i] === y && Math.hypot(s.x[i]! - x, s.z[i]! - z) < 0.66) by.add(s.wave[i]!)
+          if (!by.size) continue
+          const kind = by.has(one!) ? '重なり' : '新しい'
+          if (kind === '重なり') { expect(f).toBeGreaterThan(v - 0.01); expect(f).toBeLessThan(1.01); if (v < 0.5 && f > v + 0.1 && f < 0.9) spots.重なり++ }
+          else { expect(f, `高さ${y} ${kind}`).toBeCloseTo(v, 2); spots[kind]++ }
+        }
+      }
+    }
+    expect(at.始).toBeGreaterThan(0); expect(at.途中).toBeGreaterThan(10); expect(at.終).toBeGreaterThan(5)
+    for (const n of Object.values(spots)) expect(n).toBeGreaterThan(20)
+  })
+  it('厚みは縁の値の比まで、飛ばずに薄くなる', () => {
     const at = (rim: number) => { const keep = RESIDUE.thin.rim; RESIDUE.thin.rim = rim; const t = released('two-at-once'), out: number[] = []; for (let k = 0; k < 40; k++) { t.tick(); if (t.residue.waves[0]!.t <= FILM_END) continue; let v = 0; for (const y of t.residue.shape(1)) { const m = t.residue.levels[y]!.mesh!; for (let o = 0; o < m.thick.length; o++) if (m.field.phi[o]! > SHORE) v += Math.max(0, m.thick[o]!) } out.push(v) } RESIDUE.thin.rim = keep; return out }
     const same = at(RESIDUE.rim), thin = at(RESIDUE.thin.rim), r = thin.map((v, k) => v / same[k]!)
     expect(r[0]).toBeCloseTo(1, 3)

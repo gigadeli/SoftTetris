@@ -69,8 +69,8 @@ export type GripHost = {
   tap?(): void
 }
 export type Point = { id: number; x: number; y: number; touch: boolean; time: number }
-/** 一度目の一押しが決めた狙い。二度目が同じ狙いなら落とす。moves は、そのあとにピースが動いていないかを見分ける */
-type First = { game: Game; piece: number; moves: number; on: 'piece' | 'column'; touch: boolean; x: number; y: number; time: number }
+/** 一度目の一押しが決めた狙い。二度目が同じ狙いなら落とす。moves は、そのあとにピースが動いていないかを見分ける。col は押した列で、ピースを押したときは null */
+type First = { game: Game; piece: number; moves: number; col: readonly [number, number] | null; touch: boolean; x: number; y: number; time: number }
 
 /**
  * 画面を押している一本の指、またはマウスの左ボタン。
@@ -154,10 +154,11 @@ export class Grip {
     let spot = this.spot!
     if (first && !mixed && this.follows(first, e)) {
       const rel = game.relCells(p), ray = this.eye(from.x, from.y), heights = game.board.heights()
-      if (first.on === 'column') {
-        // 一度目で来たピースが列を隠していても、その奥の列どうしで比べる
+      if (first.col) {
+        // 一度目で来たピースが列を隠していても、その奥の列どうしで比べる。
+        // 隣の列でも置き場所が変わらないことがあるので、置き場所だけでなく列も見る。違う列なら、新しい一度目になる
         const back = probe(ray, heights), to = back?.kind === 'column' ? reach(rel, back.x, back.z, p) : null
-        if (to && to.x === p.x && to.z === p.z) { this.host.drop(); return }
+        if (to && back!.x === first.col[0] && back!.z === first.col[1] && to.x === p.x && to.z === p.z) { this.host.drop(); return }
         spot = back ?? spot
       } else {
         // 揺れや移動の途中でずれて見えていても、落ち着く先のピースに当たっていればよい
@@ -171,7 +172,7 @@ export class Grip {
       game.moveTo(to.x, to.z)
     }
     // 奥の壁を押したときも列へは寄せるが、どこを狙ったかがはっきりしないので、落とす一度目にはしない
-    if (!mixed && spot.kind !== 'wall') this.first = { game, piece: p.id, moves: game.moves, on: spot.kind, touch: e.touch, x: e.x, y: e.y, time: e.time }
+    if (!mixed && spot.kind !== 'wall') this.first = { game, piece: p.id, moves: game.moves, col: spot.kind === 'column' ? [spot.x, spot.z] : null, touch: e.touch, x: e.x, y: e.y, time: e.time }
   }
 
   /** 一度目から間を置かず、近い所を、同じ手で、ピースをそのままにして押したか */

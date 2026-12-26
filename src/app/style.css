@@ -26,7 +26,9 @@ button { border: 0; background: none; cursor: pointer; touch-action: manipulatio
   display: flex; justify-content: space-between; align-items: flex-start;
   padding: max(16px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 0 max(22px, env(safe-area-inset-left));
 }
-.score { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: end; column-gap: 14px; }
+/* 操作のボタンの場所を先に取り、点の桁や内訳が長くても押し出さない */
+#hud .tools { flex: none; }
+.score { flex: 1; min-width: 0; display: grid; grid-template-columns: auto auto; justify-content: start; align-items: end; column-gap: 14px; }
 .score .points { display: flex; align-items: baseline; gap: 10px; }
 .score .points span { font-size: 13px; color: var(--ink-soft); }
 /* 数字の幅をそろえ、桁が増えるまで左右へ動かさない */
@@ -133,7 +135,7 @@ body:has(#paused.open:not(.peek)) :is(#hud, #dock, #say), body:has(#over.open) :
   #dock .act button { flex: 1; min-height: 58px; }
   #dock .act .drop { flex: 2.1; }
   #dock button { min-width: 50px; min-height: 52px; padding: 5px; }
-  #say { top: calc(max(16px, env(safe-area-inset-top)) + 64px); font-size: 14px; }
+  #say { top: calc(max(16px, env(safe-area-inset-top)) + 74px); font-size: 14px; }
   .sheet { justify-content: flex-end; padding-bottom: max(7vh, 40px); }
   #paused, #over { justify-content: safe center; }
   #hud { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
@@ -142,10 +144,10 @@ body:has(#paused.open:not(.peek)) :is(#hud, #dock, #say), body:has(#over.open) :
   .score .points { gap: 6px; } .score .points span { font-size: 12px; }
   .score .points b { font-size: 28px; }
   .score dl { gap: 12px; } .score dt { font-size: 12px; } .score dd { font-size: 15px; }
-  #gain { font-size: 12px; padding-bottom: 2px; } #gain b { font-size: 13px; }
+  #gain { font-size: 12px; } #gain b { font-size: 13px; }
 }
-/* 案内の文と並ぶ余白がない幅では、加点を下の段へ移す */
-@media (min-width: 761px) and (max-width: 1000px), (min-width: 600px) and (max-height: 480px) { #gain { grid-column: 1 / -1; grid-row: 3; flex-direction: row; gap: 6px; padding: 0; align-items: baseline; } }
+/* 点と並ぶ余白がない幅では、加点を下の段へ移す */
+@media (max-width: 1000px) { #gain { grid-column: 1 / -1; grid-row: 3; flex-direction: row; gap: 6px; padding: 0; align-items: baseline; } }
 @media (max-width: 350px) {
   #wallrow input { width: 140px; }
   .result { gap: 4px 24px; } .part .result dd { font-size: 24px; } .result.main dd { font-size: 30px; }

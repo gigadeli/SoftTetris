@@ -17,8 +17,8 @@ function scene(turn = 0, top = false, w = 390, h = 844) {
   const at = (x: number, y: number, z: number): [number, number] => { const v = new Vector3(x, y, z).project(rig.cam); return [(v.x + 1) / 2 * w, (1 - v.y) / 2 * h] }
   return { rig, eye, at }
 }
-function setup(turn = 0, top = false, start: { x: number; z: number } = { x: 1, z: 1 }) {
-  const s = scene(turn, top), game = new Game(1), log: string[] = []
+function setup(turn = 0, top = false, start: { x: number; z: number } = { x: 1, z: 1 }, size: [number, number] = [390, 844]) {
+  const s = scene(turn, top, ...size), game = new Game(1), log: string[] = []
   game.hold('bar', 0, start)
   for (let i = 0; i < 90; i++) game.tick()
   const host = { game, playing: true, eye: s.eye, slide: (a: number) => { log.push('slide' + a.toFixed(2)); s.rig.drag = a }, turn: (k: number) => { log.push('turn' + k) }, far: () => { log.push('far') }, drop: () => { log.push('drop'); game.release(false) } }
@@ -234,18 +234,53 @@ describe('同じ所を二度押して落とす', () => {
   })
   it('近い別の列なら、動いたピースが手前を隠していても、位置合わせになる', () => {
     // 指の許す距離に二つの列が収まる、小さな画面
-    let tried = 0
+    let tried = 0, stay = 0
     for (const [turn, top] of VIEWS) for (const [x, z] of [[1, 1], [2, 1], [1, 2], [2, 2]] as const) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
       const k = setup(turn, top, { x: 0, z: 0 }), edge = k.at(x + 0.5 + dx * 0.5, 0, z + 0.5 + dz * 0.5), mid = floor(k, x, z), n = Math.hypot(edge[0] - mid[0], edge[1] - mid[1])
       const near = (s: number): [number, number] => [edge[0] + (mid[0] - edge[0]) / n * s, edge[1] + (mid[1] - edge[1]) / n * s]
+      if (k.grip.look(k.eye(), ...near(5))?.kind === 'piece') continue   // ピースを押したときは、列ではなくピースで決まる
       tap(k, near(5), 0); const first = k.pos().join()
       for (let i = 0; i < 60; i++) k.game.tick()
       tap(k, near(-5), 180, true, 2)
-      if (k.pos().join() === first) continue   // 端では、二つの列が同じ置き場所になる
-      tried++
+      // 隣の列でも、置き場所は変わらないことがある。それでも落とさない
+      if (k.pos().join() === first) stay++; else tried++
       expect(drops(k)).toBe(0); expect(k.game.target()!.cells.some(c => c[0] === x + dx && c[2] === z + dz)).toBe(true)
+      // 狙い直した列が新しい一度目になり、そこをもう一度押せば落ちる
+      for (let i = 0; i < 60; i++) k.game.tick()
+      tap(k, near(-5), 320, true, 3); expect(drops(k)).toBe(1)
     }
-    expect(tried).toBeGreaterThan(20)
+    expect(tried).toBeGreaterThan(20); expect(stay).toBeGreaterThan(0)
+  })
+  it('端の列の境をまたぐと、置き場所が同じでも落ちない。同じ列の中なら落ちる', () => {
+    for (const [touch, size, off] of [[false, [980, 740], 2], [true, [320, 568], 5]] as const) {
+      const go = (from: number, to: number) => {
+        const k = setup(0, true, { x: 1, z: 1 }, [...size]), edge = k.at(1, 0, 3.5), was = [from, to].map(d => k.grip.look(k.eye(), edge[0] + d, edge[1])!)
+        tap(k, [edge[0] + from, edge[1]], 0, touch); const first = k.pos().join()
+        tap(k, [edge[0] + to, edge[1]], 62, touch, 2)
+        return [was.map(s => `${s.x}${s.z}`).join(), k.pos().join() === first, drops(k)]
+      }
+      expect(go(-off, off)).toEqual(['03,13', true, 0]); expect(go(off, -off)).toEqual(['13,03', false, 0])
+      expect(go(-off, -off + 1)).toEqual(['03,03', true, 1]); expect(go(off, off + 1)).toEqual(['13,13', true, 1])
+    }
+  })
+  it.each(VIEWS)('方位%i 真上%s: 高さの違う盤面のどこを押しても、同じ列なら落ち、違う列なら落ちない', (turn, top) => {
+    let seed = 11 + turn + (top ? 4 : 0)
+    const R = () => (seed = (seed * 16807) % 2147483647) / 2147483647, seen = { 同じ列: 0, 違う列: 0, 違う列で同じ置き場所: 0, 隠れた列: 0 }
+    for (const touch of [true, false]) for (let n = 0; n < 160; n++) {
+      const k = setup(turn, top, { x: 1, z: 1 }, touch ? [320, 568] : [980, 740])
+      for (let z = 0; z < 4; z++) for (let x = 0; x < 4; x++) for (let y = (R() * 4) | 0; y-- > 0;) k.game.board.add([[x, y, z]], 0)
+      const h = k.game.board.heights(), c = k.at(R() * 4, 0, R() * 4), a = R() * 6.283, d = (touch ? POINTER.nearTouch : POINTER.nearMouse) * 0.98 * Math.sqrt(R()), q: [number, number] = [c[0] + Math.cos(a) * d, c[1] + Math.sin(a) * d]
+      const one = k.grip.look(k.eye(), ...c), two = probe(k.eye()(...q), h)
+      if (one?.kind !== 'column' || two?.kind !== 'column') continue
+      tap(k, c, 0, touch); const at = k.pos().join()
+      for (let i = 0; i < 60; i++) k.game.tick()
+      if (k.grip.look(k.eye(), ...q)?.kind === 'piece') seen.隠れた列++
+      const same = one.x === two.x && one.z === two.z
+      tap(k, q, 170, touch, 2)
+      expect(drops(k), `${[one.x, one.z]}→${[two.x, two.z]}`).toBe(same ? 1 : 0)
+      if (same) seen.同じ列++; else { seen.違う列++; if (k.pos().join() === at) seen.違う列で同じ置き場所++ }
+    }
+    expect(seen.同じ列).toBeGreaterThan(50); expect(seen.違う列).toBeGreaterThan(10); expect(seen.違う列で同じ置き場所).toBeGreaterThan(1); if (top) expect(seen.隠れた列).toBeGreaterThan(5)
   })
   it('引く、回す、動かす、視点を回す、ほかの操作を挟むと、一度目を忘れる', () => {
     const between: [string, (k: K, at: readonly [number, number]) => void][] = [

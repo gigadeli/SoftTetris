@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { parse } from '../src/app/store'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { KEY, load, parse, save, type Saved } from '../src/app/store'
 import { Game, waveScore, type GameEvent } from '../src/game/game'
 import { ROTATIONS, SHAPES, applyMat } from '../src/game/shapes'
 
@@ -63,5 +64,34 @@ describe('保存', () => {
     expect(parse(`{"wallOpacity":${v}}`).wallOpacity).toBe(want)
   })
   it.each([['1230', 1230], ['-4', 0], ['null', 0], ['"9"', 0], ['12.7', 12]])('自己ベスト %s は %i になる', (v, want) => { expect(parse(`{"bestScore":${v}}`).bestScore).toBe(want) })
+  it('壊れた項目だけを初期値へ戻し、ほかの設定と記録は保つ', () => {
+    const good = { volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 1230, bestCleared: 12, bestChain: 3, wallOpacity: 0, hinted: true, guided: true }, base = parse(null)
+    for (const [k, bad] of [['quality', ['broken', 'toString', '', null, 3, {}]], ['volume', ['0.5', null, {}]], ['muted', ['no', null, 1]], ['auto', ['7', null, 5, -1]], ['bestScore', ['x', null]], ['bestCleared', ['x', null]], ['bestChain', ['x', []]], ['wallOpacity', ['x', null]], ['hinted', [1]], ['guided', ['yes']]] as [keyof Saved, unknown[]][])
+      for (const v of bad) expect(parse(JSON.stringify({ ...good, [k]: v })), `${k} ${JSON.stringify(v)}`).toEqual({ ...good, [k]: base[k] })
+    expect(parse('{"volume":9}').volume).toBe(1); expect(parse('{"volume":-1}').volume).toBe(0)
+  })
+  it('設定の選択肢は、どれも読み戻せる', () => {
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8'), of = (id: string) => [...html.match(new RegExp(`id="${id}">(.*?)</select>`))![1]!.matchAll(/value="(\w+)"/g)].map(m => m[1]!)
+    expect(of('quality').length).toBe(4); expect(of('auto').length).toBe(3)
+    for (const v of of('quality')) expect(parse(JSON.stringify({ quality: v })).quality).toBe(v)
+    for (const v of of('auto')) expect(parse(JSON.stringify({ auto: +v })).auto).toBe(+v)
+  })
+  describe('二つのタブ', () => {
+    let text: string | null = null
+    beforeEach(() => { text = null; vi.stubGlobal('localStorage', { getItem: () => text, setItem: (k: string, v: string) => { expect(k).toBe(KEY); text = v } }) })
+    afterEach(() => { vi.unstubAllGlobals() })
+    it('一方が設定を替えても、もう一方の記録と設定を消さない', () => {
+      const a = load(), b = load()
+      save(a, { bestScore: 1230 }); save(a, { bestCleared: 9, bestChain: 4 }); save(a, { guided: true }); save(a, { wallOpacity: 0 })
+      save(b, { muted: true }); save(b, { bestScore: 40 }); save(b, { bestCleared: 1, bestChain: 1 })
+      expect(load()).toMatchObject({ bestScore: 1230, bestCleared: 9, bestChain: 4, guided: true, wallOpacity: 0, muted: true })
+      expect(b).toMatchObject({ bestScore: 1230, bestCleared: 9, bestChain: 4 })
+    })
+    it('同じ設定は、あとから替えたほうが残る', () => { const a = load(), b = load(); save(a, { volume: 0.2 }); save(b, { volume: 0.6 }); save(a, { muted: true }); expect(load()).toMatchObject({ volume: 0.6, muted: true }) })
+    it('保存できない端末でも、その場の設定と記録は保つ', () => {
+      vi.stubGlobal('localStorage', { getItem: () => { throw new Error() }, setItem: () => { throw new Error() } })
+      const s = load(); save(s, { bestScore: 50, muted: true }); save(s, { bestScore: 20 }); expect(s).toMatchObject({ bestScore: 50, muted: true })
+    })
+  })
   it('壊れた保存や別の形でも、初期値で始まる', () => { for (const t of [null, '', '{', '[1]', '3', 'null']) expect(parse(t)).toMatchObject({ bestScore: 0, wallOpacity: 100, volume: 0.8 }) })
 })
