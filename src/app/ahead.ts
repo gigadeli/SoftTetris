@@ -15,6 +15,11 @@ export function sounding(audio: JellyAudio, stage: Stage, on: boolean): Contact[
   return c
 }
 
+/** 次を考えている間の小さな音。盤面と接触の記録は読むだけで、眠った塊も起こさない */
+export function murmuring(audio: JellyAudio, stage: Stage, game: Game, on: boolean): void {
+  audio.murmur(on && (game.phase === 'hold' || game.phase === 'supply') && !game.isReleasing && game.board.blobs.size > 0, stage.world.time, () => stage.spots(game))
+}
+
 /** 見えている着地の音を、出力の遅れの分だけ先に鳴らし始める */
 export function landingsAhead(audio: JellyAudio, stage: Stage, lead: number, frameSec: number): void {
   if (lead <= 0) return

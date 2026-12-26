@@ -1,7 +1,8 @@
 import type { BlobId } from '../game/types'
 import type { Contact, Landing } from '../physics/world'
 import type { BondEvent } from '../physics/bonds'
-import { AUDIO, SLIME, type HitTake } from '../tuning'
+import { AUDIO, IDLE, SLIME, type HitTake } from '../tuning'
+import { Idle, type Spot } from './idle'
 export { AUDIO }
 import a from '../assets/audio/a.wav?url'
 import b from '../assets/audio/b.wav?url'
@@ -26,7 +27,7 @@ const MELTS = [melt1, melt2, melt3], STICKS = [stick1, stick2]
 const NAMES = ['a', 'b', 'c', 'd', 'e', 'hit-1', 'hit-2', 'hit-3', 'hit-4', 'hit-5', 'hit-6', 'hit-7']
 /** 動きごとの録音。一つでも読めなければ、その素材だけを候補から外す */
 const SLIMES = Object.entries(import.meta.glob<string>('../assets/audio/*-?.wav', { query: '?url', import: 'default', eager: true }))
-  .map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -4), url] as const).filter(([n]) => /^(hit|stick|bubble|rub|snap|crush)-/.test(n))
+  .map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -4), url] as const).filter(([n]) => /^(hit|stick|bubble|rub|snap|crush|pop|lift|ooze)-/.test(n))
 /** 動きごとの候補。そっと離れるときは短い粘りだけを使う */
 const FINE = {
   stickLight: ['stick-1', 'stick-2', 'stick-3', 'stick-4'], stick: ['stick-5', 'stick-6', 'stick-2', 'stick-4'],
@@ -95,7 +96,7 @@ type Voice = {
   stat: AudioStat
 }
 /** 途中で引ける、鳴らしっぱなしの音。from は鳴り始め。溶ける音は、どの波のものかを覚えておく */
-type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number; wave?: Wave }
+type Loose = { src: AudioBufferSourceNode; gain: GainNode; from: number; end: number; wave?: Wave; fading?: boolean }
 /**
  * 1回の消去で鳴らす溶ける音。予約から画面の消去までをまたいで持ち、途中で止めても1波に1回だけ、同じ素材で鳴らす。
  * set は予約したか鳴らした(時計が止まっている間に過ぎて、もう鳴らさないものも含む)、shown は画面でもう消えた。
@@ -110,6 +111,8 @@ type Wave = { key: number; layers: number; take?: number; set: boolean; shown: b
 export type AudioStat = { id: number; contactSec: number | undefined; ctxSec: number; power: number; takes: number; mass: number; peels?: number; stick?: number; foretold?: number; actual?: number; name?: string; detail?: string; cut?: number }
 /** 着地に足した細部と、触れ続けた面の動きの記録。sec は物理の時計 */
 export type FineStat = { kind: string; name: string; sec: number; ctxSec: number; level: number; pair: readonly (BlobId | 'floor' | 'wall')[] }
+/** 置いていない間の小さな音の記録。途中で引いたものには、その時刻が cut に入る */
+export type IdleStat = { name: string; sec: number; ctxSec: number; level: number; spot: string; second: boolean; cut?: number }
 /** 層が溶ける音の記録。take は素材の番号で、-1 は以前の消去音で代えたもの。鳴り始める前に取り消した予約には、その時刻が cut に入る */
 export type MeltStat = { wave: number; ctxSec: number; layers: number; take: number; cut?: number }
 
@@ -124,6 +127,9 @@ export class JellyAudio {
   stats: AudioStat[] = []
   melts: MeltStat[] = []
   fines: FineStat[] = []
+  idles: IdleStat[] = []
+  /** 開発用: 置いていない間の小さな音だけを切る */
+  hushed = false
   /** 開発用: すべてを以前の音に戻す */
   classic = false
   private bank = new Map<string, AudioBuffer>()
@@ -160,6 +166,10 @@ export class JellyAudio {
   private wave: Wave | null = null
   private pouring: Loose[] = []
   private sticking: Loose[] = []
+  /** 置いていない間の小さな音。ほかの音とは別に持ち、これだけを引ける */
+  private idling: Loose[] = []
+  private readonly idle = new Idle()
+  private aside!: GainNode
   /** 溶ける音が前に出ている間。粘りは重ねない */
   private meltFrom = -9
   /** 引いている途中で、まだ繋がっている声 */
@@ -282,6 +292,8 @@ export class JellyAudio {
     this.impulse = this.roomImpulse(ctx)
     this.room = ctx.createGain()
     this.room.gain.value = 0.20
+    this.aside = ctx.createGain()
+    this.aside.connect(this.bus)
     this.air()
   }
   /** 部屋の響きを空にする。響きの途中で時計が止まると、動き出したときに続きが鳴るため、作り直す */
@@ -370,6 +382,7 @@ export class JellyAudio {
   pause(): void {
     if (this.suspended) return
     this.suspended = true
+    this.idle.clear(); this.still(0.02)
     if (this.stopped) this.cut(false)
     else {
       this.hush()
@@ -393,6 +406,7 @@ export class JellyAudio {
   /** 場面を替える。止めた波を次の遊びへ持ち越さない */
   reset(): void {
     this.quiet(); this.wave = null
+    this.idle.clear()
     this.plans = []; this.torn.clear(); this.silent.clear(); this.last = { melt: -9, rub: -9, snap: -9, part: -9 }
   }
   /** wait なら、着地の途中で鳴り始めている声だけは、再開後の接触に引き継ぐために残す */
@@ -402,7 +416,7 @@ export class JellyAudio {
     for (const [id, v] of this.voices) if (!keep.has(v)) { this.close(v, 0.02); this.voices.delete(id) }
     if (!wait) this.unplan()
     if (!this.ctx) return
-    this.hush(); this.fade(this.sticking, 0.02, this.now)
+    this.hush(); this.fade(this.sticking, 0.02, this.now); this.still(0.02)
   }
   /** 溶ける音を止める。鳴り始める前なら予約ごと取り消し、鳴り始めていれば短く引いて、鳴らし終えたことにする */
   private hush(): void {
@@ -421,6 +435,8 @@ export class JellyAudio {
     this.voices.clear(); this.unplan()
     for (const l of [...this.pouring]) this.recall(l, late)
     for (const l of [...this.sticking]) this.pull(this.sticking, l)
+    for (const l of [...this.idling]) this.pull(this.idling, l)
+    this.idle.clear()
     this.air()
     // 断ち切った音の揺り戻しが収まるまで出口を閉じ、動き出してから短く開く
     const g = this.master.gain, now = this.now
@@ -672,6 +688,34 @@ export class JellyAudio {
       const level = kind === 'rub' ? SLIME.rub * (0.5 + 0.5 * e.strength) : (kind === 'snap' ? SLIME.snap : SLIME.stretch) * e.strength
       this.sound(kind, name, level, now, bend, out, e.pair, () => { out.disconnect(); pan.disconnect(); send.disconnect() })
     }
+  }
+
+  /**
+   * 置いていない間の、ごく小さな音。物理の1刻みごとに、ほかの音の後で呼ぶ。play は、次を考えている間か。
+   * ほかの音が一つでも動いていれば譲り、見送った分をあとで鳴らすことはしない
+   */
+  murmur(play: boolean, sec: number, spots: () => readonly Spot[]): void {
+    if (IDLE.gain <= 0 || this.hushed || this.classic || !this.live() || !this.level()) { this.idle.clear(); this.still(IDLE.fade); return }
+    const calm = play && !this.plans.length && !this.voiceCount && !this.pouring.length && !this.sticking.length
+    if (!calm) this.still(IDLE.fade)
+    const g = this.idle.step(sec, calm, n => this.bank.has(n), spots)
+    if (!g) return
+    const ctx = this.ctx!, now = this.now, buf = this.bank.get(g.name)!, place = this.listen(g.spot.point), level = g.level * g.trim * (1 - 0.2 * place.depth)
+    const src = ctx.createBufferSource(), gain = ctx.createGain(), pan = ctx.createStereoPanner(), send = ctx.createGain()
+    src.buffer = buf; src.playbackRate.value = g.rate; gain.gain.value = level
+    pan.pan.value = place.pan * AUDIO.panMax; send.gain.value = IDLE.room
+    src.connect(gain).connect(pan).connect(this.aside); pan.connect(send).connect(this.room)
+    src.start(now)
+    this.hold(this.idling, { src, gain, from: now, end: now + buf.duration / g.rate }, () => { pan.disconnect(); send.disconnect() })
+    this.idles.push({ name: g.name, sec, ctxSec: now, level, spot: g.spot.key, second: g.second })
+    if (this.idles.length > 64) this.idles.shift()
+  }
+  /** 足した小さな音だけを、短く引く */
+  private still(sec: number): void {
+    const now = this.now, on = this.idling.filter(l => !l.fading && l.end > now)
+    if (!on.length) return
+    for (const l of on) { l.fading = true; const s = this.idles.find(q => q.ctxSec === l.from); if (s) s.cut = now }
+    this.fade(on, sec, now)
   }
 
   /** 録音を一つ、そのままの速さで鳴らす */

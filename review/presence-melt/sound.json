@@ -1,0 +1,85 @@
+{
+ "one": {
+  "landing": -4.7,
+  "hits": [
+   {
+    "name": "d",
+    "at": 1.32,
+    "power": 0.82
+   },
+   {
+    "name": "hit-3",
+    "at": 1.52,
+    "power": 0.04
+   },
+   {
+    "name": "a",
+    "at": 33.07,
+    "power": 0.73
+   }
+  ],
+  "dropped": [
+   0.8,
+   32.6
+  ],
+  "grains": [
+   {
+    "at": 7.58,
+    "name": "ooze-3",
+    "spot": "1",
+    "second": false,
+    "peak": -25,
+    "under": -20.3
+   },
+   {
+    "at": 18.43,
+    "name": "ooze-1",
+    "spot": "1",
+    "second": false,
+    "peak": -28.2,
+    "under": -23.5
+   },
+   {
+    "at": 31.85,
+    "name": "pop-3",
+    "spot": "1",
+    "second": false,
+    "peak": -24.6,
+    "under": -19.9
+   }
+  ],
+  "elsewhere": 0.000029206275939941406
+ },
+ "full": {
+  "landing": null,
+  "hits": [],
+  "dropped": [],
+  "grains": [
+   {
+    "at": 5.27,
+    "name": "lift-2",
+    "spot": "6-7",
+    "second": false,
+    "peak": -21.2,
+    "under": null
+   },
+   {
+    "at": 16.12,
+    "name": "ooze-4",
+    "spot": "4-11",
+    "second": false,
+    "peak": -26.6,
+    "under": null
+   },
+   {
+    "at": 29.53,
+    "name": "pop-3",
+    "spot": "29",
+    "second": false,
+    "peak": -23.7,
+    "under": null
+   }
+  ],
+  "elsewhere": 0
+ }
+}

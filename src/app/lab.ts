@@ -11,7 +11,7 @@ export function openLab(app: App): void {
   const box = document.createElement('div')
   box.id = 'lab'
   box.innerHTML = `<label>速度<select id="lspeed"><option value="1">1倍</option><option value="0.25">0.25倍(無音)</option><option value="0">停止</option></select></label>
-<label>硬さ<input id="lk" type="range" min="700" max="4000" step="50"></label><label>粘り<input id="ld" type="range" min="0" max="0.03" step="0.001"></label><label>音<select id="lsound"><option value="">新しい音</option><option value="1">以前の音</option></select></label><button id="ltoy">基準シーンへ</button>
+<label>硬さ<input id="lk" type="range" min="700" max="4000" step="50"></label><label>粘り<input id="ld" type="range" min="0" max="0.03" step="0.001"></label><label>音<select id="lsound"><option value="">新しい音</option><option value="1">以前の音</option></select></label><label>間の小さな音<select id="lidle"><option value="">あり</option><option value="1">なし</option></select></label><button id="ltoy">基準シーンへ</button>
 <label>融け合い<select id="lknead"><option value="">場面を選ぶ</option></select></label><div id="lage"></div><div id="ltext"></div>`
   document.body.append(box)
   const speed = box.querySelector<HTMLSelectElement>('#lspeed')!, k = box.querySelector<HTMLInputElement>('#lk')!, d = box.querySelector<HTMLInputElement>('#ld')!
@@ -19,6 +19,7 @@ export function openLab(app: App): void {
   box.querySelector<HTMLButtonElement>('#ltoy')!.onclick = () => app.show('toy')
   kneadbar(app, box)
   box.querySelector<HTMLSelectElement>('#lsound')!.onchange = e => { app.audio.reset(); app.audio.classic = !!(e.target as HTMLSelectElement).value }
+  box.querySelector<HTMLSelectElement>('#lidle')!.onchange = e => { app.audio.hushed = !!(e.target as HTMLSelectElement).value }
   speed.onchange = () => { app.speed = +speed.value }
   k.oninput = () => { PHYS.edgeStiffness = +k.value; app.toy.setup() }
   d.oninput = () => { PHYS.edgeDampTime = +d.value }

@@ -19,7 +19,8 @@
     "listen": "node scripts/listen.mjs",
     "melt": "node scripts/melt.mjs",
     "slime": "node scripts/slime.mjs",
-    "gameplay": "node scripts/gameplay.mjs"
+    "gameplay": "node scripts/gameplay.mjs",
+    "presence": "node scripts/presence.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

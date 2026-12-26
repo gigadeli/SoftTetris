@@ -4,7 +4,7 @@ import type { Axis } from '../game/types'
 import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
 import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
-import { landingsAhead, meltAhead, sounding } from './ahead'
+import { landingsAhead, meltAhead, murmuring, sounding } from './ahead'
 import { Grip, reach, type Point } from './grip'
 import { ICONS } from './icons'
 import { Stage, guideCells, guideMarks, occluders } from './stage'
@@ -534,6 +534,7 @@ export class App {
       this.half ^= 1
     } else (this.bench ?? this.toy).follow()
     const c = sounding(this.audio, this.stage, this.speed === 1 && this.screen !== 'start')
+    murmuring(this.audio, this.stage, this.game, this.speed === 1 && this.screen === 'game' && !this.over)
     if (c.length) this.onContacts?.(c)
   }
 

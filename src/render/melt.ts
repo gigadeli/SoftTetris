@@ -32,6 +32,14 @@ export const settling = (t: number): number => ease(MELT.gather[0], FILM_END, t)
 /** 溶けていく層の上に載っていた液が、上面と一緒に下がった分 */
 export const sunken = (t: number, tall: number): number => (level(t) - 1) * tall
 
+/** 溶ける前の高さ h(底0..上1)が、時刻 t までにどれだけほどけたか。下ほど先に進み、終わりには上下がそろう */
+export const loosened = (h: number, t: number): number => ease(MELT.climb * h, MELT.climb * h + MELT.loosen, t)
+/** 上の輪郭が引っ込み、裾だけが壁まで広がって見える度合い */
+const flared = (t: number): number => ease(MELT.hemAt[0], MELT.hemAt[1], t) * (1 - ease(MELT.hemAt[2], MELT.hemAt[3], t))
+/** ほどけた所が潰れる割合の上限。これより下げると、上下の順が入れ替わりかねない */
+const CRUSH = 0.93
+const BINS = 48, COLS = 7, GRIP = 0.24
+
 // 回転体の分割
 const RINGS = 20, SEGS = 14
 const PART_VERTS = (RINGS + 1) * SEGS
@@ -55,6 +63,12 @@ class Sheet {
   readonly sag: Float64Array
   /** 溶け始めの遅れ、壁への近さ、糸に引かれる強さ */
   private lag: Float64Array; private wall: Float64Array; private pull: Float64Array
+  /** 高さごとの [ほどけた割合を底から積み上げたもの, その高さのほどけ, 横へ流れた割合, その傾き, 引っ込み, その傾き, 四隅の丸め] */
+  private readonly table = new Float64Array((BINS + 1) * COLS)
+  private readonly squash: Float64Array
+  /** 壁から内向きの距離。上の輪郭だけがこの向きへ引っ込み、裾との差になる */
+  readonly inX: Float64Array; readonly inZ: Float64Array
+  readonly nookX: Float64Array; readonly nookZ: Float64Array
   /** 渦に沿った移動。d = u·τ + w·τ² */
   private ux: Float32Array; private uz: Float32Array; private wx: Float32Array; private wz: Float32Array
   /** 色の境目と壁ぎわの、浅いくぼみ。色ごとに丸く盛り上がって見える */
@@ -93,6 +107,7 @@ class Sheet {
     this.bot = make(); this.top = make(); this.crest = make(); this.thick = make(); this.wet = make(); this.dx = make(); this.dz = make()
     this.bx = make(); this.bz = make(); this.tx = make(); this.tz = make()
     this.ux = slim(); this.uz = slim(); this.wx = slim(); this.wz = slim()
+    this.squash = make(); this.inX = make(); this.inZ = make(); this.nookX = make(); this.nookZ = make()
 
     // 真下と真上にいる、残る塊
     const under = new Map<number, number>(), over = new Map<number, number>()
@@ -269,6 +284,9 @@ class Sheet {
       const o = this.at(ix, iz), x = X[ix]!, z = X[iz]!
       this.ux[o] = read(D[0]!, x, z); this.uz[o] = read(D[1]!, x, z); this.wx[o] = read(D[2]!, x, z); this.wz[o] = read(D[3]!, x, z)
       this.wall[o] = 1 - ease(0.05, 0.5, Math.min(x, z, 4 - x, 4 - z))
+      this.inX[o] = inward(x); this.inZ[o] = inward(z)
+      // 四隅は、縦横どちらの壁にも近い所だけを斜めに引いて丸める
+      const nook = Math.abs(nearWall(x) * nearWall(z)); this.nookX[o] = nook * Math.sign(2 - x); this.nookZ[o] = nook * Math.sign(2 - z)
       let d = 9
       for (const c of over.keys()) d = Math.min(d, Math.hypot(Math.max((c & 3) - x, x - (c & 3) - 1, 0), Math.max((c >> 2) - z, z - (c >> 2) - 1, 0)))
       this.load[o] = 1 - ease(0, 0.7, d)
@@ -302,10 +320,13 @@ class Sheet {
 
   /** t は消去からの tick。液膜の底、上面、流れ、ぬれている範囲を求める */
   flow(t: number): void {
-    const { n, X, sag, lag, wall, pull, vale, bot, top, crest, thick, wet, dx, dz, bx, bz, tx, tz, tall, field, bed } = this
-    const sink = ease(MELT.sag[0], MELT.sag[1], t), run = MELT.bulge * churn(t)
-    const wave = MELT.wave * ease(3, 11, t) * (1 - 0.75 * ease(15, 25, t))
-    const dip = MELT.mound * ease(3, 13, t)
+    const { n, X, sag, lag, wall, pull, vale, open, squash, bot, top, crest, thick, wet, dx, dz, bx, bz, tx, tz, tall, field, bed } = this
+    const edge = ease(MELT.sag[0], MELT.sag[1], t), hole = ease(MELT.sagOpen[0], MELT.sagOpen[1], t), run = MELT.bulge * churn(t)
+    // 上面がほどけるまでは、液面の起伏を出さない
+    const wave = MELT.wave * ease(MELT.climb, MELT.climb + 8, t) * (1 - 0.75 * ease(15, 25, t))
+    const dip = MELT.mound * ease(MELT.climb, MELT.climb + 9, t)
+    this.rack(t)
+    const most = this.table[BINS * COLS]!
     const lift = MELT.meniscus * ease(5, 14, t) * (1 - ease(20, FILM_END, t))
     // 粒の寄り合いが、しだいに形を決める。初めは一面が液で、濃さの足りない所から乾いていく
     const w = settling(t), near = ease(MELT.gather[1], FILM_END - 1, t), dry = drying(t)
@@ -315,7 +336,7 @@ class Sheet {
       const h = level(t - lag[o]! * (1 - t / 34))
       const ripple = wave * (Math.sin(2.3 * x + 1.2 * z - 0.16 * t) + 0.7 * Math.sin(-1.5 * x + 2.7 * z + 0.13 * t + 1.3) + 0.4 * Math.sin(3.2 * x - 2.1 * z - 0.18 * t))
       let T = tall * h - dip * vale[o]! * Math.sqrt(h) + (ripple * Math.min(1, h * 1.4) + lift * pull[o]!) * (1 - 0.5 * wall[o]!), e = 2
-      let b = sag[o]! * sink, low = b * (1 - LEVEL), skin = 0
+      let b = sag[o]! * mix(edge, hole, open[o]!), low = b * (1 - LEVEL), skin = 0
       dx[o] = (this.ux[o]! + this.wx[o]! * run) * run; dz[o] = (this.uz[o]! + this.wz[o]! * run) * run
       if (w > 0) {
         // 流れた先の場所で、残液と同じ地図を読む
@@ -326,6 +347,7 @@ class Sheet {
         b = mix(b, base, w); low = mix(low, base, w)
       }
       T = Math.min(tall, Math.max(0.0015, T))
+      squash[o] = most > 1e-6 ? Math.min(CRUSH, (1 - T / tall) / most) : 0
       thick[o] = T; wet[o] = e; bot[o] = b; crest[o] = low + T - skin
       top[o] = Math.max(b + 0.0015, low + T)
     }
@@ -337,13 +359,47 @@ class Sheet {
     }
   }
 
+  /**
+   * 溶ける前の高さ h が、いまの厚みの中のどこに来るか。out は [高さの割合, その場所の縦の伸び, 横へ流れた割合, その傾き, 引っ込み, その傾き, 四隅の丸め]。
+   * 上面の高さは変えずに、沈んだ分を先にほどけた下の方へ多く配る。溶ける前の高さだけから決まるので、沈んだ所が続けて溶けることはない。
+   */
+  fold(o: number, h: number, out: Float64Array): void {
+    const a = this.squash[o]!, T = this.table, all = 1 / (1 - a * T[BINS * COLS]!)
+    const u = h <= 0 ? 0 : h >= 1 ? BINS : h * BINS, i = u >= BINS ? BINS - 1 : u | 0, f = u - i, p = i * COLS, q = p + COLS, g = 1 - f
+    if (h < 0 || h > 1) { out[0] = h; out[1] = 1 } else { out[0] = (h - a * (T[p]! * g + T[q]! * f)) * all; out[1] = (1 - a * (T[p + 1]! * g + T[q + 1]! * f)) * all }
+    out[2] = T[p + 2]! * g + T[q + 2]! * f; out[3] = T[p + 3]! * g + T[q + 3]! * f
+    out[4] = T[p + 4]! * g + T[q + 4]! * f; out[5] = T[p + 5]! * g + T[q + 5]! * f; out[6] = T[p + 6]! * g + T[q + 6]! * f
+  }
+  /** この時刻の、高さごとの値を並べる。頂点ごとに求め直すと重いので、フレームに一度だけ */
+  private rack(t: number): void {
+    const { table: T } = this, stick = 1 - ease(MELT.climb, FILM_END - 5, t), out = flared(t), [p, q] = MELT.hemHigh
+    for (let i = 0, k = 0; i <= BINS; i++, k += COLS) {
+      const h = i / BINS, w = loosened(h, t), s = Math.min(1, Math.max(0, (h - p) / (q - p))), hem = MELT.hem * out
+      T[k] = i ? T[k - COLS]! + loosened(h - 0.5 / BINS, t) / BINS : 0; T[k + 1] = w
+      // 底は支持面に粘りつき、そのすぐ上のほどけた所から流れ出す。薄くなるにつれて、上下がそろって動く
+      T[k + 2] = mix(1, ease(0, GRIP, h) * w, stick); T[k + 3] = h < GRIP ? (stick * w * 6 * (h / GRIP) * (1 - h / GRIP)) / GRIP : 0
+      T[k + 4] = hem * s * s * (3 - 2 * s); T[k + 5] = (hem * 6 * s * (1 - s)) / (q - p)
+      // 上の角はもともと丸いので、四隅は裾だけを丸める
+      T[k + 6] = MELT.hemRound * out * (1 - s * s * (3 - 2 * s))
+    }
+  }
+  /** 上の角がほどけるまでの遅れを、高さに掛ける割合。糸の付け根だけは、引かれて先にぬれる */
+  hurry(o: number): number { return 1 - 0.6 * this.pull[o]! }
+
   /** 溶ける前の点を、いまの液膜の中へ移す。光の計算の粒と気泡に使う */
   carry(x: number, y: number, z: number, out: number[]): void {
     const o = this.at(this.index(Math.min(4, Math.max(0, x))), this.index(Math.min(4, Math.max(0, z)))), v = Math.min(1, Math.max(0, (y - this.y0) / this.tall)), h = this.top[o]! - this.bot[o]!
-    out[0] = x + this.dx[o]! * v; out[1] = this.y0 + this.bot[o]! + v * h; out[2] = z + this.dz[o]! * v
+    this.fold(o, v, FOLD)
+    out[0] = x + this.dx[o]! * FOLD[2]! + this.inX[o]! * FOLD[4]!; out[1] = this.y0 + this.bot[o]! + FOLD[0]! * h; out[2] = z + this.dz[o]! * FOLD[2]! + this.inZ[o]! * FOLD[4]!
     out[3] = this.wet[o]! > 0 ? h / this.tall : 0
   }
 }
+const FOLD = new Float64Array(COLS)
+/** 高さごとの、角と溝のほどけ具合。[早い所, 壁ぎわ, 揺れの収まり] を断片の頂点へ配る */
+const EASED = new Float64Array((BINS + 1) * 3)
+const nearWall = (v: number): number => 1 - ease(0, 0.6, Math.min(v, 4 - v))
+/** 両側の壁から内へ向かう向き。角の丸みは形のまま寄せ、そこから中ほどへ滑らかに0になる。面は折り重ならない */
+const inward = (v: number): number => (1 - ease(0.3, 1.7, v)) - (1 - ease(0.3, 1.7, 4 - v))
 /** 液膜が渦に沿って動く道のりの割合 */
 const churn = (t: number): number => ease(3, FILM_END + 4, t)
 /** 乾き始めを遅らせる濃さの下駄。渡す時刻に0になる */
@@ -533,6 +589,8 @@ type Film = {
   P: Float32Array; N: Float32Array; relax: Float32Array; fill: Float32Array; snug: Float32Array; drift: Float32Array
   /** 隣とくっついていた分の張り出し。溶けて溝が埋まるにつれて抜ける */
   weld: Float32Array | null
+  /** 溶ける前の、マスの中での高さ。底0..上1 */
+  up: Float32Array
   node: Int32Array; top: Float32Array
   strands: Strand[]
 }
@@ -557,7 +615,7 @@ const draftKey = (p: Plan, params: readonly number[], fine: boolean): string =>
 
 export type Pose = { R: ArrayLike<number>; pos: ArrayLike<number>; pivot: ArrayLike<number> }
 /** 一つの断片の、接触時の揺れによらない部分。still は揺れのない丸い形、fill はそこからマスの境目への差、snug は早くから境目へ寄る割合 */
-type Still = { sheet: Sheet; fine: Fine | null; node: Int32Array; top: Float32Array; still: Float32Array; fill: Float32Array; snug: Float32Array; index: Uint32Array; outer: number; rest: Float32Array; pose: number[] }
+type Still = { sheet: Sheet; fine: Fine | null; node: Int32Array; top: Float32Array; up: Float32Array; still: Float32Array; fill: Float32Array; snug: Float32Array; index: Uint32Array; outer: number; rest: Float32Array; pose: number[] }
 
 /** 盤面のセルだけで決まる下ごしらえ。着地してから消えるまでの間に、少しずつ済ませておける */
 export class Draft {
@@ -594,7 +652,7 @@ export class Draft {
     const fine = this.fine ? refine(surf) : null, len = fine ? fine.rest.length : surf.pos.length, verts = len / 3
     const wide = (a: Float32Array): Float32Array => (fine ? spread(a, fine, new Float32Array(len)) : a)
     const shape = wide(surf.startPos ?? surf.pos), raw = wide(surf.raw)
-    const still = new Float32Array(len), fill = new Float32Array(len), node = new Int32Array(verts), top = new Float32Array(verts), snug = new Float32Array(verts), s = [0, 0, 0], q = [0, 0, 0]
+    const still = new Float32Array(len), fill = new Float32Array(len), node = new Int32Array(verts), top = new Float32Array(verts), rise = new Float32Array(verts), snug = new Float32Array(verts), s = [0, 0, 0], q = [0, 0, 0]
     const [R0, R1, R2, R3, R4, R5, R6, R7, R8, ox, oy, oz] = pose as [number, number, number, number, number, number, number, number, number, number, number, number]
     const world = (src: Float32Array, k: number, out: number[]): void => {
       const a = src[k]!, c = src[k + 1]!, d = src[k + 2]!
@@ -605,6 +663,7 @@ export class Draft {
       const x = q[0]!, z = q[2]!
       node[v] = sheet.at(sheet.index(x), sheet.index(z))
       const up = (q[1]! - sheet.y0) / sheet.tall, side = Math.min(x, z, 4 - x, 4 - z)
+      rise[v] = up
       top[v] = up > 1 - 1e-4 ? 1 - ease(0.35, 0, side) : 0
       // 色の境目は先に溝を埋めてつなぎ、壁ぎわの上の角の丸みは液になってから壁に沿う
       snug[v] = 1 - ease(0.34, 0.04, side) * mix(0.3, 0.72, ease(0.1, 0.7, up))
@@ -613,7 +672,7 @@ export class Draft {
       for (let a = 0; a < 3; a++) { still[k + a] = s[a]!; fill[k + a] = q[a]! - s[a]! }
     }
     const [index, outer] = split(fine?.index ?? surf.index, raw, world, sheet)
-    const made: Still = { sheet, fine, node, top, still, fill, snug, index, outer, rest: fine?.rest ?? surf.pos, pose }
+    const made: Still = { sheet, fine, node, top, up: rise, still, fill, snug, index, outer, rest: fine?.rest ?? surf.pos, pose }
     this.stills.set(i, made)
     return made
   }
@@ -650,7 +709,7 @@ export class Melt {
   get done(): boolean { return this.pour.steps >= (MELT.end / RULES.tickHz) * 120 }
 
   private film(draft: Draft, i: number, b: SoftBody, { surf, skin, weld }: Dress): Film {
-    const { sheet, fine, node, top, still, fill, snug, index, outer, rest } = draft.still(i, surf, b)
+    const { sheet, fine, node, top, up, still, fill, snug, index, outer, rest } = draft.still(i, surf, b)
     const mine = <T extends { region: number }>(l: T[]) => l.filter(q => q.region === i)
     const strands = mine(sheet.strands), parts = strands.length, len = still.length, verts = len / 3
     const wide = (a: Float32Array): Float32Array => (fine ? spread(a, fine, new Float32Array(len)) : a)
@@ -663,7 +722,7 @@ export class Melt {
     const drift = wide(p0), relax = new Float32Array(len)
     for (let k = 0; k < len; k++) relax[k] = still[k]! - P[k]!
     const blank = (n: number, rest: Float32Array, index: Uint32Array): MeltMesh => ({ body: b, pos: new Float32Array(n * 3), nor: new Float32Array(n * 3), rest, index, outer: index.length, shown: true })
-    return { sheet, mesh: { ...blank(verts, rest, index), lay: new Float32Array(verts * 4), outer, ...(fused ? { raw: wide(surf.raw), seam: wide(fused.seam) } : {}) }, drops: parts ? blank(parts * PART_VERTS, ...lathe(parts)) : null, verts, P, N, relax, fill, snug, drift, weld: stuck, node, top, strands }
+    return { sheet, mesh: { ...blank(verts, rest, index), lay: new Float32Array(verts * 4), outer, ...(fused ? { raw: wide(surf.raw), seam: wide(fused.seam) } : {}) }, drops: parts ? blank(parts * PART_VERTS, ...lathe(parts)) : null, verts, P, N, relax, fill, snug, drift, weld: stuck, up, node, top, strands }
   }
 
   /** 描く時刻(tick)の形にする */
@@ -678,27 +737,30 @@ export class Melt {
   }
 
   private pourFilm(f: Film, t: number): void {
-    const { sheet: s, P, N, relax, fill, snug, drift, weld, node, top, mesh, verts } = f, { pos, nor } = mesh, lay = mesh.lay!
-    const rel = ease(2, 12, t), soon = ease(MELT.soften[0], MELT.soften[1], t), late = ease(MELT.soften[1] - 3, MELT.gather[1] + 3, t), calm = ease(0, 9, t), go = 6 * (1 - Math.exp(-t / 3)) * (1 - rel)
-    const { bot, thick, dx, dz, bx, bz, tx, tz, y0, tall } = s
+    const { sheet: s, P, N, relax, fill, snug, drift, weld, up: high, node, top, mesh, verts } = f, { pos, nor } = mesh, lay = mesh.lay!
+    const fit = (1 - MELT.lip) * ease(MELT.gather[0] - 1, MELT.gather[1] + 3, t), go0 = 6 * (1 - Math.exp(-t / 3)), [c0, c1] = MELT.corner, { bot, thick, dx, dz, bx, bz, tx, tz, y0, tall, inX, inZ, nookX, nookZ } = s, m = FOLD, E = EASED
+    // 角と溝のほどけは、溶ける前の高さの分だけ遅らせた時計で進める。体ごとの沈みとは別に効く
+    for (let i = 0; i <= BINS; i++) { const u = t - (MELT.climb * i) / BINS; E[i * 3] = ease(c0, c1, u); E[i * 3 + 1] = MELT.lip * ease(c0 + 2, c1 + 2, u) + fit; E[i * 3 + 2] = ease(0, 9, u) }
     for (let v = 0, k = 0; v < verts; v++, k += 3) {
-      const o = node[v]!, full = mix(late, soon, snug[v]!)
+      const o = node[v]!, u = Math.min(1, Math.max(0, high[v]! * s.hurry(o))) * BINS, i = Math.min(BINS - 1, u | 0), e = u - i, a0 = i * 3
+      const full = mix(E[a0 + 1]! + (E[a0 + 4]! - E[a0 + 1]!) * e, E[a0]! + (E[a0 + 3]! - E[a0]!) * e, snug[v]!), rel = E[a0 + 2]! + (E[a0 + 5]! - E[a0 + 2]!) * e, go = go0 * (1 - rel)
       const g = weld ? 1 - full : 0
       const x = P[k]! + drift[k]! * go + relax[k]! * rel + fill[k]! * full + (g && weld![k]! * g)
       const y = P[k + 1]! + drift[k + 1]! * go + relax[k + 1]! * rel + fill[k + 1]! * full + (g && weld![k + 1]! * g)
       const z = P[k + 2]! + drift[k + 2]! * go + relax[k + 2]! * rel + fill[k + 2]! * full + (g && weld![k + 2]! * g)
       const h = (y - y0) / tall
-      // 底は支持面に粘りつき、上ほど大きく流れる。薄くなるにつれて、上下がそろって動く
-      const slip = mix(Math.min(1, Math.max(0, h)) ** 0.7, 1, calm * 0.6), rise = s.top[o]! - bot[o]!
-      pos[k] = x + dx[o]! * slip; pos[k + 2] = z + dz[o]! * slip
-      pos[k + 1] = y0 + bot[o]! + h * rise
+      s.fold(o, h, m)
+      const g0 = m[0]!, rise = s.top[o]! - bot[o]!
+      pos[k] = x + dx[o]! * m[2]! + inX[o]! * m[4]! + nookX[o]! * m[6]!; pos[k + 2] = z + dz[o]! * m[2]! + inZ[o]! * m[4]! + nookZ[o]! * m[6]!
+      pos[k + 1] = y0 + bot[o]! + g0 * rise
       const l4 = v * 4
-      lay[l4] = h < 0.02 ? -1 : thick[o]!; lay[l4 + 1] = h * thick[o]!; lay[l4 + 2] = pos[k]!; lay[l4 + 3] = pos[k + 2]!
+      lay[l4] = h < 0.02 ? -1 : thick[o]!; lay[l4 + 1] = g0 * thick[o]!; lay[l4 + 2] = pos[k]!; lay[l4 + 3] = pos[k + 2]!
       // 溝が埋まった色の境目は上を向き、隣と同じ傾きになって反射がつながる
-      const j = top[v]! * calm, a = N[k]! * (1 - j), b = N[k + 1]! + (1 - N[k + 1]!) * j, c = N[k + 2]! * (1 - j)
-      // 縦に潰れた分だけ上を向かせ、底と上面の傾きに沿わせる
-      const up = (b * tall) / Math.max(0.03, thick[o]!)
-      const nx = a - up * (bx[o]! * (1 - h) + tx[o]! * h), nz = c - up * (bz[o]! * (1 - h) + tz[o]! * h)
+      const j = top[v]! * full, a = N[k]! * (1 - j), b = N[k + 1]! + (1 - N[k + 1]!) * j, c = N[k + 2]! * (1 - j)
+      // その高さで縦に潰れた分と、裾へ向かって横へずれた分だけ向きを変え、底と上面の傾きに沿わせる
+      const lx = dx[o]! * m[3]! + inX[o]! * m[5]!, lz = dz[o]! * m[3]! + inZ[o]! * m[5]!
+      const up = (b * tall - a * lx - c * lz) / Math.max(0.03, thick[o]! * m[1]!)
+      const nx = a - up * (bx[o]! * (1 - g0) + tx[o]! * g0), nz = c - up * (bz[o]! * (1 - g0) + tz[o]! * g0)
       const l = 1 / Math.sqrt(nx * nx + up * up + nz * nz || 1)
       nor[k] = nx * l; nor[k + 1] = up * l; nor[k + 2] = nz * l
     }
@@ -717,7 +779,9 @@ export class Melt {
     const flare = Math.min(0.2, tall * 0.7, Math.max(0.01, 0.35 - Math.hypot(s.ox, s.oz) * lean - mid)) * (1 - ease(20, s.snap, t) * 0.35)
     // 切れる間際に上寄りがくびれ、上の付け根も細って離れる
     const pinch = ease(s.snap - 5, s.snap, t), head = flare * (1 - pinch) ** 1.3
-    const go = 1 - ease(14, FILM_END, t), bx = sx + S.dx[o]! * go, bz = sz + S.dz[o]! * go, sway = 0.03 * ease(10, 22, t) * (1 - back)
+    S.fold(o, 1, FOLD)
+    // 根元は、引っ込んだ上面の縁からはみ出さないよう、一緒に内へ寄る
+    const go = 1 - ease(14, FILM_END, t), bx = sx + S.dx[o]! * go + S.inX[o]! * FOLD[4]!, bz = sz + S.dz[o]! * go + S.inZ[o]! * FOLD[4]!, sway = 0.03 * ease(10, 22, t) * (1 - back)
     const drop = cut > 0 ? 0.034 * (1 - cut * 0.4) : 0
     revolve(m, at,
       k => mix(bx, sx, k) + sway * Math.sin(Math.PI * k), k => mix(bz, sz, k) - sway * 0.6 * Math.sin(Math.PI * k),

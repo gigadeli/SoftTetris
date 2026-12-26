@@ -238,6 +238,88 @@ describe('溶ける形', () => {
   })
 })
 
+describe('下から上へほどける', () => {
+  /**
+   * 上下の角の、形の崩れ。箱の外側を向いた角の三角形について、辺の向きと長さが消えた瞬間からどれだけ変わったか。
+   * 辺どうしの差だけを見るので、体ごと下がったり寄ったりした分は入らない
+   */
+  function crumble(m: Melt, S: Melt['sheets'][number], at: number): { low: number; high: number } {
+    const films = m.films.filter(f => f.sheet === S), sum = { low: [0, 0], high: [0, 0] }
+    m.update(0); const start = films.map(f => f.mesh.pos.slice()); m.update(at)
+    films.forEach((f, i) => {
+      const { index, pos } = f.mesh, from = start[i]!
+      for (let e = 0; e < f.mesh.outer; e += 3) {
+        const v = [index[e]!, index[e + 1]!, index[e + 2]!], up = v.reduce((s, q) => s + f.up[q]!, 0) / 3, x = from[v[0]! * 3]!, z = from[v[0]! * 3 + 2]!
+        if (Math.min(x, z, 4 - x, 4 - z) > 0.3 || (up > 0.2 && up < 0.8)) continue
+        const g = up < 0.5 ? sum.low : sum.high
+        for (const [a, b] of [[0, 1], [1, 2], [2, 0]] as const) for (let k = 0; k < 3; k++) {
+          const p = v[a]! * 3 + k, q = v[b]! * 3 + k, was = from[p]! - from[q]!
+          g[0]! += (pos[p]! - pos[q]! - was) ** 2; g[1]! += was ** 2
+        }
+      }
+    })
+    return { low: Math.sqrt(sum.low[0]! / sum.low[1]!), high: Math.sqrt(sum.high[0]! / sum.high[1]!) }
+  }
+  const at = (of: string | typeof between, n = 1, quality: 'high' | 'low' = 'high') => pour(wave(of, n).p, quality)
+
+  for (const [name, of, n] of [['床', 'rear-corner', 1], ['隣り合う2層', 'two-at-once', 1], ['間を空けた2層', between, 1], ['連鎖の2波目', 'cascade', 2]] as const) for (const quality of ['high', 'low'] as const)
+    it(`${name} ${quality}: 下の角が流れている間、上の角はまだ元の形を保つ。どのまとまりも自分の底から進む`, () => {
+      const m = at(of, n, quality)
+      for (const S of m.sheets) {
+        for (const t of [4, 6, 8]) { const c = crumble(m, S, t); expect(c.low, `t=${t} 上 ${c.high}`).toBeGreaterThan(c.high * 2); expect(c.low).toBeGreaterThan(t * 0.02) }
+        // 上の角も、終わりまでに崩れきる
+        expect(crumble(m, S, 20).high).toBeGreaterThan(0.4)
+      }
+    })
+
+  it('検査そのものが、上下を同時に戻した版を見つけられる', () => {
+    const was = MELT.climb
+    try {
+      MELT.climb = 0
+      const m = at('rear-corner'), c = [4, 6, 8].map(t => crumble(m, m.sheets[0]!, t))
+      expect(c.every(q => q.low > q.high * 2)).toBe(false)
+    } finally { MELT.climb = was }
+  })
+
+  it('潰れは溶ける前の高さだけで決まり、上下の順を保って、渡す前に一様へそろう', () => {
+    for (const of of ['rear-corner', 'cascade', 'two-at-once'] as const) {
+      const S = at(of).sheets[0]!, out = new Float64Array(7), N = 40
+      for (let t = 0; t < FILM_END; t += 0.5) {
+        S.flow(t)
+        let back = 0, turned = 9, odd = 0, off = 0
+        for (let o = 0; o < S.n * S.n; o += 7) {
+          let last = 0, thin = 0
+          for (let i = 0; i <= N; i++) {
+            S.fold(o, i / N, out)
+            back = Math.max(back, last - out[0]!); turned = Math.min(turned, out[1]!); odd = Math.max(odd, thin - out[1]!)
+            last = out[0]!; thin = out[1]!
+            if (i === 0 || i === N || t >= MELT.climb + MELT.loosen) off = Math.max(off, Math.abs(out[0]! - i / N))
+          }
+        }
+        // 順が入れ替わらず、面が裏返らず、上ほど厚みを残す。両端は動かず、終わりには高さのままにそろう
+        expect(back, `t=${t}`).toBeLessThan(1e-9); expect(turned).toBeGreaterThan(0); expect(odd).toBeLessThan(1e-9); expect(off).toBeLessThan(1e-6)
+      }
+    }
+  })
+
+  it('裾の広がりは、隣り合う断片の境に隙間を作らない', () => {
+    // 境目の同じ格子点は、溝が埋まったあと、どちらの断片でも同じ場所に来る
+    for (const of of ['rear-corner', 'two-at-once'] as const) {
+      const m = at(of)
+      for (const t of [18, 20, 24, 28]) {
+        m.update(t)
+        const seen = new Map<string, number[]>()
+        let far = 0, met = 0
+        for (const f of m.films) for (let v = 0; v < f.verts; v++) {
+          const k = `${f.node[v]}/${f.up[v]!.toFixed(4)}`, p = [0, 1, 2].map(a => f.mesh.pos[v * 3 + a]!), q = seen.get(k)
+          if (q) { met++; far = Math.max(far, Math.hypot(p[0]! - q[0]!, p[1]! - q[1]!, p[2]! - q[2]!)) } else seen.set(k, p)
+        }
+        expect(met).toBeGreaterThan(100); expect(far, `t=${t}`).toBeLessThan(0.012)
+      }
+    }
+  })
+})
+
 describe('溶けている間の支えと再落下', () => {
   for (const id of ['rear-corner', 'cascade'] as const) it(`${id}: 上は沈まず浮かず、27 tick で一度だけ落ち始める`, () => {
     const t = play(id)

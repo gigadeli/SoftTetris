@@ -2,11 +2,12 @@ import type { Game, GameEvent, Piece } from '../game/game'
 import { SHAPES } from '../game/shapes'
 import { cellKey, type BlobId, type V3 } from '../game/types'
 import { SoftBody, matToQuat } from '../physics/body'
-import { Bonds } from '../physics/bonds'
+import { blended, Bonds, centre } from '../physics/bonds'
+import type { Spot } from '../audio/idle'
 import { World, type Contact } from '../physics/world'
 import type { Pour } from '../render/melt'
 import type { GuideCell, GuideMark, JellyRenderer } from '../render/renderer'
-import { MELT, PHYS, RULES } from '../tuning'
+import { IDLE, MELT, PHYS, RULES } from '../tuning'
 
 const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは重ならない
 
@@ -158,6 +159,19 @@ export class Stage {
         return
       default:
     }
+  }
+
+  /** 箱に置かれている塊と、触れ続けている面。置いたばかりのものと、融け合いの途中の面を少し選ばれやすくする */
+  spots(game: Game): Spot[] {
+    const out: Spot[] = [], { blobs } = game.board, rests = [...blobs.keys()].filter(id => this.world.bodies.get(id)?.mode === 'rest'), newest = Math.max(...rests)
+    for (const id of rests) out.push({ key: `${id}`, pair: [id], point: [...this.world.bodies.get(id)!.pos] as [number, number, number], weight: 1 + (id === newest ? IDLE.fresh : 0), face: false })
+    // 面は一組につき一つにまとめ、広く触れているだけで選ばれやすくならないようにする
+    const pairs = new Map<string, Spot>()
+    for (const b of this.bonds.all) if (b.state === 'on' && blobs.has(b.a.id) && blobs.has(b.b.id)) {
+      const key = `${Math.min(b.a.id, b.b.id)}-${Math.max(b.a.id, b.b.id)}`, k = blended(b.age), weight = 1 + 4 * k * (1 - k) * IDLE.fusing + (b.a.id === newest || b.b.id === newest ? IDLE.fresh : 0), old = pairs.get(key)
+      if (!old || weight > old.weight) pairs.set(key, { key, pair: [b.a.id, b.b.id], point: centre(b), weight, face: true })
+    }
+    return [...out, ...pairs.values()]
   }
 
   /** 柔体を120 Hzの1刻みだけ進め、起きた接触を返す */
