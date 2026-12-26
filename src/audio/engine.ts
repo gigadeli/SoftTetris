@@ -68,13 +68,19 @@ type Plan = {
   mute: boolean
   /** 鳴らすときに引く、いちばん弱い声 */
   yields: Voice | null
+  /** 着く間際に横や角で触れた、いちばん強い接触。支えの面に触れないまま終わったときだけ、着地の代わりにする */
+  brush: Contact | null
+  /** もう着地として数えた。同じ着地の残りの接触をまとめるため、少しの間だけ残す */
+  met: boolean
+  /** 鳴り始めた後で時計ごと止められ、声を失った。続きから鳴らし直さない */
+  spent: AudioStat | null
 }
 type Roll = { jitter: number; take: number; trim: number; grain: number }
 
 type Voice = {
   /** struck は触れた瞬間の、物理の時刻。近い接触をまとめる判定に使う */
   id: number; born: number; struck: number; power: number; f0: number; last: number
-  body: GainNode; oscs: OscillatorNode[]; squish: GainNode; squishTone: BiquadFilterNode
+  body: GainNode; oscs: OscillatorNode[]; srcs: AudioBufferSourceNode[]; squish: GainNode; squishTone: BiquadFilterNode
   pan: StereoPannerNode; far: BiquadFilterNode; out: GainNode
   point: readonly [number, number, number]
   peak: number; prev: number; rebounded: boolean; closing: boolean
@@ -99,9 +105,9 @@ type Wave = { key: number; layers: number; take?: number; set: boolean; shown: b
 /**
  * contactSec は物理の時計での接触、ctxSec は鳴らし始め。
  * 先に予約した声は foretold に予想の接触時刻が残り、本当に触れたときに id・contactSec・actual(実際の強さ)が入る。
- * 触れなかった予約は、id が負のまま contactSec と actual が空で残る。
+ * 触れなかった予約は、id が負のまま contactSec と actual が空で残る。鳴り始める前に取り消した予約には、その時刻が cut に入る。
  */
-export type AudioStat = { id: number; contactSec: number | undefined; ctxSec: number; power: number; takes: number; mass: number; peels?: number; stick?: number; foretold?: number; actual?: number; name?: string; detail?: string }
+export type AudioStat = { id: number; contactSec: number | undefined; ctxSec: number; power: number; takes: number; mass: number; peels?: number; stick?: number; foretold?: number; actual?: number; name?: string; detail?: string; cut?: number }
 /** 着地に足した細部と、触れ続けた面の動きの記録。sec は物理の時計 */
 export type FineStat = { kind: string; name: string; sec: number; ctxSec: number; level: number; pair: readonly (BlobId | 'floor' | 'wall')[] }
 /** 層が溶ける音の記録。take は素材の番号で、-1 は以前の消去音で代えたもの。鳴り始める前に取り消した予約には、その時刻が cut に入る */
@@ -131,6 +137,8 @@ export class JellyAudio {
   /** 引き離された塊と、その時刻 */
   private torn = new Map<BlobId, number>()
   private last = { melt: -9, rub: -9, snap: -9, part: -9 }
+  /** 着地の音を途中で失った接触。離れるまで、もう鳴らさない */
+  private silent = new Set<number>()
   private buf: AudioBuffer[] = []
   private peels: AudioBuffer[] = []
   private pours: AudioBuffer[] = []
@@ -362,10 +370,15 @@ export class JellyAudio {
   pause(): void {
     if (this.suspended) return
     this.suspended = true
-    if (this.stopped) this.cut(false); else this.hush()
+    if (this.stopped) this.cut(false)
+    else {
+      this.hush()
+      // まだ鳴り始めていない着地は取り消し、再開後に残り時間から入れ直す。鳴り始めた声は、出口を絞ったまま時計と一緒に止める
+      for (const p of this.plans) if (p.voice && p.voice.stat.ctxSec > this.now) this.retract(p)
+    }
     this.applyLevel(0.025)
     const live = this.ctx as AudioContext | null
-    this.halting = window.setTimeout(() => { this.quiet(); void live?.suspend() }, 140)
+    this.halting = window.setTimeout(() => { this.quiet(true); void live?.suspend() }, 140)
   }
   resume(): void {
     if (!this.suspended) return
@@ -380,12 +393,14 @@ export class JellyAudio {
   /** 場面を替える。止めた波を次の遊びへ持ち越さない */
   reset(): void {
     this.quiet(); this.wave = null
-    this.plans = []; this.torn.clear(); this.last = { melt: -9, rub: -9, snap: -9, part: -9 }
+    this.plans = []; this.torn.clear(); this.silent.clear(); this.last = { melt: -9, rub: -9, snap: -9, part: -9 }
   }
-  private quiet(): void {
+  /** wait なら、着地の途中で鳴り始めている声だけは、再開後の接触に引き継ぐために残す */
+  private quiet(wait = false): void {
     if (this.stopped) { this.cut(false); return }
-    for (const v of this.voices.values()) this.close(v, 0.02)
-    this.voices.clear(); this.unplan()
+    const keep = new Set(wait ? this.plans.map(p => p.voice) : [])
+    for (const [id, v] of this.voices) if (!keep.has(v)) { this.close(v, 0.02); this.voices.delete(id) }
+    if (!wait) this.unplan()
     if (!this.ctx) return
     this.hush(); this.fade(this.sticking, 0.02, this.now)
   }
@@ -466,7 +481,20 @@ export class JellyAudio {
 
   // --- 新しい鳴り分け。選ぶのは物理の刻みの上だけで、描画の間隔にも先回りの長さにもよらない ---
 
-  private unplan(): void { for (const p of this.plans) p.voice = p.yields = null }
+  /** 声が外れた予定を、まだ鳴っていないものと、もう鳴り始めていたものに分ける */
+  private unplan(): void {
+    for (const p of this.plans) {
+      if (p.voice) { if (p.voice.stat.ctxSec > this.now) p.voice.stat.cut = this.now; else p.spent = p.voice.stat }
+      p.voice = p.yields = null
+    }
+  }
+  /** 鳴り始める前の予約を、なかったことにする */
+  private retract(p: Plan): void {
+    const v = p.voice!
+    v.stat.cut = this.now
+    this.unplug(v); this.voices.delete(v.id)
+    p.voice = p.yields = null
+  }
 
   /** 物理の1刻みごとに、接触より先に呼ぶ。もうすぐ着く落下の音を決めておく */
   plan(landings: readonly Landing[], sec: number): void {
@@ -474,16 +502,16 @@ export class JellyAudio {
     if (!this.live()) { this.plans = []; return }
     for (const { body, contact: k, again } of landings) {
       const power = strength(k.approach, k.mass, k.area) * SLIME.foresight, roll = this.roll(power), at = k.timeSec
-      const p: Plan = { body, k, at, power, again, roll, voice: null, mute: false, yields: null }
+      const p: Plan = { body, k, at, power, again, roll, voice: null, mute: false, yields: null, brush: null, met: false, spent: null }
       if (p.power <= 0.012) continue
       const near = (q: Contact['point']): number => Math.hypot(q[0] - k.point[0], q[1] - k.point[1], q[2] - k.point[2])
       // ほぼ同時に隣り合って着くものは、一つの動作にまとめる
-      for (const q of this.plans) if (!q.mute && Math.abs(q.at - at) < 0.03 && near(q.k.point) < 2.2) {
+      for (const q of this.plans) if (!q.mute && !q.met && Math.abs(q.at - at) < 0.03 && near(q.k.point) < 2.2) {
         if (q.power >= p.power) { p.mute = true; continue }
         q.mute = true
         if (q.voice) { this.close(q.voice, 0.02, this.now); this.voices.delete(q.voice.id); q.voice = null }
       }
-      const now = [...this.voices.values()].filter(v => !v.closing && v.awaits === undefined && v.power > 0.1 && at - v.struck < 0.3), soon = this.plans.filter(q => !q.mute && q.power > 0.1 && Math.abs(at - q.at) < 0.3)
+      const now = [...this.voices.values()].filter(v => !v.closing && v.awaits === undefined && v.power > 0.1 && at - v.struck < 0.3), soon = this.plans.filter(q => !q.mute && !q.met && q.power > 0.1 && Math.abs(at - q.at) < 0.3)
       if (now.length + soon.length >= AUDIO.maxStrong) {
         const weak = now.sort((a, b) => a.power - b.power)[0]
         if (weak && weak.power <= p.power && soon.every(q => q.power >= weak.power)) p.yields = weak
@@ -496,7 +524,7 @@ export class JellyAudio {
   /** 出力の遅れの分だけ早く、決めてある着地を鳴らし始める。描画ごとに呼んでよい */
   lead(lead: number, reach: number): void {
     if (!this.plans.length || !this.live()) return
-    for (const p of this.plans) if (!p.mute && !p.voice && p.at - this.sec <= reach) {
+    for (const p of this.plans) if (!p.mute && !p.voice && !p.spent && p.at - this.sec <= reach) {
       this.launch(p, Math.max(this.now, this.now + p.at - this.sec - lead))
     }
   }
@@ -515,39 +543,50 @@ export class JellyAudio {
     for (const k of events) this.sec = Math.max(this.sec, k.timeSec)
     for (const k of events) {
       const v = this.voices.get(k.id)
-      if (k.phase === 'end') { if (v) this.release(v, now); continue }
+      if (k.phase === 'end') { if (v) this.release(v, now); this.silent.delete(k.id); continue }
+      if (this.silent.has(k.id)) continue
       if (this.join(k, now)) continue
       if (k.phase === 'begin' || (!v && k.approach > 2.2 && k.compression > 0.02)) this.meet(k, now)
       else if (v) this.follow(v, k, now)
     }
+    // 支えの面に触れないまま着く時刻を過ぎたら、横や角で受け止められたとみなす
+    for (const p of this.plans) if (p.brush && !p.met && !p.mute && this.sec > p.at + SLIME.both) this.settle(p, p.brush, now)
     // 着くはずの時刻を過ぎても触れなかった予定は、静かに引く
-    for (const p of [...this.plans]) if (this.sec > p.at + SLIME.adopt) { this.plans.splice(this.plans.indexOf(p), 1); if (p.voice) { this.close(p.voice, 0.05, now); this.voices.delete(p.voice.id) } }
+    for (const p of [...this.plans]) if (this.sec > p.at + SLIME.adopt) { this.plans.splice(this.plans.indexOf(p), 1); if (p.voice && !p.met) { this.close(p.voice, 0.05, now); this.voices.delete(p.voice.id) } }
     for (const v of this.voices.values()) if (v.awaits === undefined && (this.sec - v.last > 0.5 || this.sec - v.born > 1.6)) { this.close(v, 0.12, now); this.voices.delete(v.id) }
     for (const [id, t] of this.torn) if (this.sec - t > SLIME.apart) this.torn.delete(id)
   }
 
-  /** 実際の接触が、決めてあった着地なら引き継ぐ。時刻と相手の両方が合うものだけを同じ出来事とみなす */
+  /** 実際の接触が、決めてあった着地なら引き継ぐ。時刻と相手に加え、下から支える面であるものだけを同じ出来事とみなす */
   private join(k: Contact, now: number): boolean {
     for (const p of this.plans) {
       if ((k.pair[0] !== p.body && k.pair[1] !== p.body) || Math.abs(k.timeSec - p.at) > SLIME.adopt) continue
       const other = k.pair[0] === p.body ? k.pair[1] : k.pair[0], mate = p.k.pair[1]
+      // 法線は二つめから一つめへ向く。落ちてきた塊から見て上向きなら、支えの面
+      if (k.pair[1] === 'wall' || (k.pair[0] === p.body ? k.normal[1] : -k.normal[1]) < 0.6) continue
       // 二つの支えへほぼ同時に着くときは、先に触れた方で引き継ぐ
-      if (other !== mate && (k.pair[1] === 'wall' || Math.abs(k.normal[1]) < 0.6 || Math.abs(k.timeSec - p.at) > SLIME.both)) continue
+      if (other !== mate && Math.abs(k.timeSec - p.at) > SLIME.both) continue
       const s = strength(k.approach, k.mass, k.area)
       if (s < p.power * 0.3) { if (k.phase === 'begin' && k.timeSec < p.at - 0.012) return true; if (k.phase === 'persist') continue }
       this.plans.splice(this.plans.indexOf(p), 1)
       const old = this.voices.get(k.id)
       if (old && old !== p.voice) { this.close(old, 0.02, now); this.voices.delete(k.id) }
-      if (p.mute) return true
-      const v = p.voice ?? this.launch(p, now)
-      this.voices.delete(v.id)
-      v.id = k.id; v.awaits = undefined; v.point = k.point; v.struck = v.born = v.last = k.timeSec; v.pair = k.pair
-      v.fresh = typeof k.pair[1] === 'number'; v.back = p.again
-      this.voices.set(k.id, v)
-      Object.assign(v.stat, { id: k.id, contactSec: k.timeSec, actual: s })
+      if (!p.mute) this.settle(p, k, now)
       return true
     }
     return false
+  }
+  /** 予定した着地が、この接触として起きた。まだ鳴らしていなければここで鳴らし、以後はこの接触を追う */
+  private settle(p: Plan, k: Contact, now: number): void {
+    const hit = { id: k.id, contactSec: k.timeSec, actual: strength(k.approach, k.mass, k.area) }
+    p.met = true
+    if (p.spent) { Object.assign(p.spent, hit); this.silent.add(k.id); return }
+    const v = p.voice ?? this.launch(p, now)
+    this.voices.delete(v.id)
+    v.id = k.id; v.awaits = undefined; v.point = k.point; v.struck = v.born = v.last = k.timeSec; v.pair = k.pair
+    v.fresh = typeof k.pair[1] === 'number'; v.back = p.again
+    this.voices.set(k.id, v)
+    Object.assign(v.stat, hit)
   }
 
   /** 決めてあった着地ではない接触。押されて隣に触れた、揺れて触れ直した、など */
@@ -555,8 +594,11 @@ export class JellyAudio {
     const full = strength(k.approach, k.mass, k.area) * (k.pair[1] === 'wall' ? 0.5 : 1), t = k.timeSec
     if (full <= 0.012) return
     const near = (q: Contact['point']): number => Math.hypot(q[0] - k.point[0], q[1] - k.point[1], q[2] - k.point[2])
-    // 着く直前に同じ塊が角や隣へ触れたのも、その着地の一部
-    for (const p of this.plans) if (!p.mute && p.at - t < SLIME.graze && (k.pair.includes(p.body) || (full < p.power * 0.5 && near(p.k.point) < 2.2))) return
+    // 着く間際に同じ塊が角や隣へ触れたのも、支えの塊が一緒に小さく揺れたのも、その着地の一部。関わりのない塊どうしの音は残す
+    for (const p of this.plans) if (!p.mute && p.at - t < SLIME.graze) {
+      if (k.pair.includes(p.body)) { if (Math.abs(t - p.at) <= SLIME.adopt && k.pair[1] !== 'wall' && (!p.brush || k.approach > p.brush.approach)) p.brush = k; return }
+      if (typeof p.k.pair[1] === 'number' && k.pair.includes(p.k.pair[1]) && full < p.power * 0.5 && near(p.k.point) < 2.2) return
+    }
     let again = false
     const live = [...this.voices.values()].filter(v => !v.closing && v.awaits === undefined)
     for (const v of live) {
@@ -786,7 +828,7 @@ export class JellyAudio {
     const stat: AudioStat = { id: k.id, contactSec: awaits === undefined ? k.timeSec : undefined, ctxSec: now, power, takes: take, mass, name: NAMES[take]! }
     if (awaits !== undefined) stat.foretold = k.timeSec
     const v: Voice = {
-      id: k.id, born, struck: k.timeSec, power, f0, last: born, awaits, stat, body, oscs, squish, squishTone, pan, far, out,
+      id: k.id, born, struck: k.timeSec, power, f0, last: born, awaits, stat, body, oscs, srcs: [src, low, grain], squish, squishTone, pan, far, out,
       point: k.point, peak: k.compression, prev: k.compression, rebounded: false, dip: 0, swung: false, closing: false,
       fresh: k.phase === 'begin' && !again && !wall && !floor, back: false, area: k.area, pair: k.pair,
     }
@@ -926,7 +968,7 @@ export class JellyAudio {
     window.setTimeout(() => this.unplug(v), sec * 2000 + 700)
   }
   private unplug(v: Voice): void {
-    if (!v.closing) for (const o of v.oscs) o.stop()
+    if (!v.closing) for (const o of [...v.oscs, ...v.srcs]) o.stop()
     v.closing = true
     this.leaving.delete(v)
     v.out.disconnect(); v.pan.disconnect()

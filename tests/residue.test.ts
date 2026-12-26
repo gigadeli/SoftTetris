@@ -43,6 +43,22 @@ describe('解放のあとに残る液', () => {
       if (!k) { expect(t.residue.age).toBe(age); run(t, 1) }
     }
   })
+  for (const of of ['rear-corner', 'cascade', between] as const) for (const [from, to] of [['high', 'low'], ['low', 'high']] as const) it(`${typeof of === 'string' ? of : of.id} ${from}→${to}: 画質を替えても、高さごとに同じ場所へ同じだけ残る`, () => {
+    const t = released(of, 1, from), N = 48; run(t, HZ)
+    const maps = () => new Map(t.residue.shape(1).map(y => { const f = t.residue.levels[y]!.mesh!.field; return [y, Array.from({ length: N * N }, (_, i) => f.read(f.phi, ((i % N) + 0.5) / 12, (((i / N) | 0) + 0.5) / 12) > SHORE)] as const }))
+    const was = maps(); t.residue.setQuality(QUALITY[to]); const now = maps()
+    const of2 = (m: boolean[]) => { let n = 0, x = 0, z = 0; m.forEach((v, i) => { if (v) { n++; x += i % N; z += (i / N) | 0 } }); return { n: n / 144, x: x / n / 12, z: z / n / 12 } }
+    let checked = 0
+    for (const [y, a] of was) {
+      const p = of2(a), b = now.get(y)
+      if (p.n < 0.5) continue
+      expect(b, `高さ${y}`).toBeDefined()
+      const q = of2(b!), both = a.filter((v, i) => v && b![i]).length, any = a.filter((v, i) => v || b![i]).length
+      expect(Math.abs(q.n - p.n) / p.n, `高さ${y} 面積`).toBeLessThan(0.2); expect(Math.hypot(q.x - p.x, q.z - p.z), `高さ${y} 重心`).toBeLessThan(0.15); expect(both / any, `高さ${y} 重なり`).toBeGreaterThan(0.75)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(0)
+  })
   for (const id of ['rear-corner', 'two-at-once'] as const) for (const quality of ['high', 'low'] as const) it(`${id} ${quality}: 1・3・5秒後にも見え、およそ6秒で消える`, () => {
     const t = released(id, 1, quality), seen: number[] = []
     run(t, FILM_END - RULES.squeezeTicks + 2)

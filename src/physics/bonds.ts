@@ -119,7 +119,12 @@ export class Bonds {
         if (near) b.age += dt
         if (b.age < 0.5) b.hit = Math.max(b.hit, Math.min(1, Math.max(b.a.body!.press, b.b.body!.press) * 4))
         if (!asleep) this.slide(b, before)
-      } else b.parted += dt
+      } else {
+        b.parted += dt
+        // 切れる前に元の面へ戻って落ち着いたら、伸びをほどいて、なじんだ続きから数える
+        b.seen = near && !b.loose && move < FUSE.calm * dt ? b.seen + dt : 0
+        if (b.seen >= FUSE.hold) this.rejoin(b)
+      }
     }
     if (torn.length) for (const group of regions(torn)) this.part(group, time)
     this.stretch(dt, time)
@@ -171,7 +176,6 @@ export class Bonds {
       // 残った色も、塊と一緒に動く
       if (b.state === 'off') { if (!p) b.a.body = null; if (!q) b.b.body = null; continue }
       if (!p || !q) { this.end(b); continue }
-      if (b.state === 'part') continue
       const next = [0, 1, 2].every(i => q[i]! - p[i]! === (i === b.axis ? 1 : 0))
       if (next) have.add(this.name(b.a, b.b)); else if (b.state === 'new') leave.push(b)
       b.loose = !next
@@ -209,7 +213,7 @@ export class Bonds {
   private part(group: readonly Bond[], time: number): void {
     const age = Math.max(...group.map(b => b.age)), strength = blended(age)
     this.stamp++
-    for (const b of group) { b.state = 'part'; b.parted = 0; b.left = 1; b.gap = this.measure(b) }
+    for (const b of group) { b.state = 'part'; b.parted = b.seen = 0; b.left = 1; b.gap = this.measure(b) }
     // 同じ組がもう首になっていれば、そこへ加わる
     const [f] = group as [Bond], k = pairKey(f.a.id, f.b.id)
     let core = this.cores.find(c => c.snapped < 0 && pairKey(c.root.a.id, c.root.b.id) === k && c.root.axis === f.axis)
@@ -224,6 +228,19 @@ export class Bonds {
     for (const b of group) b.core = core
   }
 
+  /** 離れかけた面が、元の相手へ戻った。切れてはいないので、音にする出来事もない */
+  private rejoin(b: Bond): void {
+    const c = b.core
+    b.state = 'on'; b.core = null; b.parted = b.miss = 0
+    this.stamp++
+    if (!c) return
+    c.faces--
+    if (c.root !== b) return
+    // 首の根元が戻った。まだ離れている面があれば、そこへ根元を移す
+    const next = this.all.find(o => o.core === c && o.state === 'part')
+    if (next) { c.root = next; c.gap = next.gap } else this.cores.splice(this.cores.indexOf(c), 1)
+  }
+
   private stretch(dt: number, time: number): void {
     for (const c of this.cores) {
       if (c.snapped >= 0) { c.snapped += dt; continue }
@@ -233,7 +250,11 @@ export class Bonds {
       if (Math.hypot(...c.gap) < c.reach) continue
       c.snapped = 0
       this.tell('snap', c, time)
-      for (const b of this.all) if (b.core === c) { b.state = 'off'; b.snapped = 0 }
+      for (const b of this.all) if (b.core === c) {
+        b.state = 'off'; b.snapped = 0
+        // 置き場所はまだ隣どうし。また触れたときに始めから数えられるよう、次の刻みで並べ直す
+        if (!b.loose) this.layout = ''
+      }
       this.stamp++
     }
     for (let i = this.cores.length - 1; i >= 0; i--) if (this.cores[i]!.snapped > FUSE.recoil) {

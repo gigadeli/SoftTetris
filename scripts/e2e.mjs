@@ -754,6 +754,13 @@ async function mix() {
     window.lay = (k, sec) => { t.speed = 1; const n = window.now = new Knead(t, k); n.age(sec); return n }
     // 混ざった色を持つマスの数と、塗った色が元の色からどれだけ離れているか
     window.tint = () => { const B = t.view.blend; let used = 0, far = 0; for (const c of B.shown) if (c?.used) { used++; const s = c.s; let lo = 255, hi = 0; for (let i = 1; i < s.length; i += 4) { lo = Math.min(lo, s[i]); hi = Math.max(hi, s[i]) } far = Math.max(far, hi - lo) } return { used, far } }
+    // 上下に触れた二つのマスを、触れた面と平行に薄く切り、相手の色がどれだけ入ったかを下から順に並べる
+    window.slices = () => {
+      const B = t.view.blend, b = t.stage.bonds.all.find(q => q.state === 'on' && q.axis === 1), n = B.res
+      const cut = c => { const s = B.shown[(c[1] * 4 + c[2]) * 4 + c[0]].s; return Array.from({ length: n }, (_, y) => [0, 1, 2].map(k => { let v = 0; for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) v += s[((z * n + y) * n + x) * 4 + k]; return v / n / n })) }
+      const all = [...cut(b.a.world), ...cut(b.b.world)], lo = all[0], d = all.at(-1).map((v, k) => v - lo[k]), l = d.reduce((s, v) => s + v * v, 0)
+      return all.map(c => +(c.reduce((s, v, k) => s + (v - lo[k]) * d[k], 0) / l).toFixed(3))
+    }
     window.look = () => { for (let i = 0; i < 90; i++) draw(1 / 60, 1, 1 / 60) }
   })
   const see = (k, sec) => p.evaluate(([k, sec]) => { window.toron.paused = true; window.lay(k, sec); window.look(); const b = window.toron.stage.bonds; const r = { ...window.tint(), 面: b.all.filter(q => q.state === 'on').length, 年: +Math.max(0, ...b.all.map(q => q.age)).toFixed(2) }; window.toron.paused = false; return r }, [k, sec])
@@ -761,6 +768,20 @@ async function mix() {
   ok('触れてすぐは混ざらず、10秒で境目の色が移る', early.far < 25 && late.far > 60 && late.年 > 9.5, JSON.stringify([early, late]))
   ok('同じ色どうしは、融け合っても色が変わらない', same.面 > 0 && same.far <= 2, JSON.stringify(same))
   ok('三色が触れる場面でも混ざり、離れた塊には色が移らない', three.far > 60 && apart.面 === 0 && apart.used === 0, JSON.stringify([three, apart]))
+  await see('pair', 10); const cut = await p.evaluate(() => window.slices()), half = cut.length / 2, under = cut.slice(0, half), over = cut.slice(half)
+  ok('色は触れた面から両側へ入り、離れるほど薄く、反対の端は元の色のまま', cut.every((v, i) => !i || v >= cut[i - 1] - .03) && under[half - 1] > .2 && over[0] < .8 && under[half - 1] < over[0] + .03 && under.slice(0, half >> 2).every(v => v < .02) && over.slice(-(half >> 2)).every(v => v > .98), JSON.stringify(cut))
+  // 溶け始めた層の色を、画質の往復で失わない
+  const froze = await p.evaluate(() => {
+    const t = window.toron, draw = t.view.render.bind(t.view), out = []
+    window.lay('melt', 10); t.speed = 0; window.look(); window.now.melt()
+    for (let i = 0; i < 300 && !(t.view.flows[0]?.melt.tick > 2); i++) { t.advance(); draw(1 / 120, 1, 1 / 120) }
+    const B = t.view.blend, level = () => B.shown.flatMap((c, i) => c?.frozen ? [[i, [0, 1, 2].flatMap(k => [0, 1].map(h => { const n = B.res; let v = 0, m = 0; for (let y = h * n / 2; y < (h + 1) * n / 2; y++) for (let q = 0; q < n * n; q++) { v += c.s[(((q / n | 0) * n + y) * n + q % n) * 4 + k]; m++ } return v / m }))]] : [])
+    const was = level()
+    for (const q of ['low', 'high', 'medium', 'high']) { t.applyQuality(q); t.layout(); draw(0, 1, 0); const now = level(); out.push([now.length, Math.max(...was.map(([i, a], k) => now[k]?.[0] === i ? Math.max(...a.map((v, j) => Math.abs(v - now[k][1][j]))) : 999))]) }
+    t.speed = 1
+    return { 数: was.length, out }
+  })
+  ok('溶け始めに画質を往復しても、層のどのマスの色も残る', froze.数 === 16 && froze.out.every(([n, d]) => n === 16 && d < 8), JSON.stringify(froze))
   // 止めている間と、画質を替えたとき
   await p.evaluate(() => { window.lay('pair', 2) }); await p.waitForTimeout(300)
   await p.keyboard.press('Escape'); await p.waitForTimeout(300)
@@ -774,22 +795,24 @@ async function mix() {
     const t = window.toron, out = [], draw = t.view.render.bind(t.view)
     for (const k of ['melt', 'part']) {
       window.lay(k, 6); t.speed = 0; window.now.melt()
-      let blank = 0, seen = 0, wild = 0
+      let blank = 0, seen = 0, wild = 0; const bare = {}
       for (let i = 0; i < 260; i++) {
         t.advance(); draw(1 / 120, i % 3 / 3, 1 / 120)
         const v = t.view, f = v.flows[0]
         if (f && f.melt.tick > 20 && f.melt.tick < 34) { seen++; if (!f.parts.some(q => q.film && q.mesh.visible) && ![...v.pools.values()].some(q => q.data.count)) blank++ }
+        // 消えた高さごとに、膜かその高さ(載った塊ごと下がった先)の残液が必ず描かれている
+        if (f && f.melt.tick > 20 && f.melt.tick < 34) for (const y of new Set(f.parts.filter(q => q.film).map(q => q.sheet.y0))) if (!f.parts.some(q => q.film && q.sheet.y0 === y && q.mesh.visible) && ![...v.pools].some(([h, q]) => h <= y && q.data.count)) bare[y] = (bare[y] ?? 0) + 1
         for (const q of v.pools.values()) for (let j = 0; j < q.data.verts * 3; j++) if (!Number.isFinite(q.data.pos[j])) wild++
       }
       // 残液があるまま、止めた状態で画質を替えてすぐ描く
       const lost = []
       for (const q of ['low', 'high', 'medium', 'high']) { t.applyQuality(q); t.layout(); draw(0, 1, 0); let n = 0, all = 0; for (const m of t.view.pools.values()) { all += m.data.count; for (let j = 0; j < m.data.verts * 3; j++) if (!Number.isFinite(m.data.pos[j])) n++ } lost.push([n, all > 0]) }
-      out.push({ k, seen, blank, wild, lost })
+      out.push({ k, seen, blank, wild, lost, bare })
       t.speed = 1
     }
     return out
   })
-  ok('膜から残液へ替わる間、どちらも描かれない画面がない', gap.every(g => g.seen > 10 && g.blank === 0 && g.wild === 0), JSON.stringify(gap.map(g => [g.k, g.seen, g.blank])))
+  ok('膜から残液へ替わる間、どちらも描かれない画面がない', gap.every(g => g.seen > 10 && g.blank === 0 && g.wild === 0 && !Object.keys(g.bare).length), JSON.stringify(gap.map(g => [g.k, g.seen, g.blank, g.bare])))
   ok('残液があるまま画質を替えても、形が壊れず消えない', gap.every(g => g.lost.every(([n, on]) => n === 0 && on)), JSON.stringify(gap.map(g => g.lost)))
   // やり直し
   const clean = await p.evaluate(async () => {

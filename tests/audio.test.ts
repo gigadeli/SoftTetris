@@ -72,11 +72,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(
 
 /**
  * 本番と同じ順で、盤面・柔体・音を1/120秒ずつ進める。描画は60 Hzぶん。
+ * look は、着地の予約を見に行く間隔(1/120秒の何個分か)で、30 fps なら4。phase はその位相。
  * every は、音の時計が進んで見える間隔(1/120秒の何個分か)。描画1枚の間に何刻みもまとめて進むと、その間の時計は止まって見える
  */
-async function rig(id: string, o: { land?: number; melt?: number; old?: boolean; every?: number; shift?: number; classic?: boolean; miss?: RegExp } = {}) {
-  const { land = 0.05, melt = 0.05, old = false, every = 1, shift = 0, classic = false, miss } = o
-  let n = shift
+async function rig(id: string, o: { land?: number; melt?: number; old?: boolean; every?: number; shift?: number; classic?: boolean; miss?: RegExp; look?: number; phase?: number } = {}) {
+  const { land = 0.05, melt = 0.05, old = false, every = 1, shift = 0, classic = false, miss, look = 2, phase = 0 } = o
+  let n = shift, looks = phase
   vi.stubGlobal('fetch', async (u: string) => ({ ok: !(old && /melt-\d|peel-detail/.test(u)) && !miss?.test(u), status: 404, arrayBuffer: async () => u }))
   const ctx = new FakeCtx(), a = new JellyAudio(() => ({ pan: 0, depth: 0 })), t: Play = board(id)
   a.classic = classic
@@ -94,7 +95,7 @@ async function rig(id: string, o: { land?: number; melt?: number; old?: boolean;
       }
       if (++n % every === 0) ctx.pass(every / 120)
       vi.advanceTimersByTime(1000 / 120)
-      if (!m.paused && m.half === 0) { landingsAhead(a, t.s, land, 1 / 60); meltAhead(a, t.g, m.half, melt, 1 / 60) }
+      if (!m.paused && ++looks % look === 0) { landingsAhead(a, t.s, land, look / 120); meltAhead(a, t.g, m.half, melt, look / 120) }
     },
     until(f: () => boolean, max = 2000): void { while (!f()) { if (!max--) throw new Error(`${id} が終わらない`); m.step() } },
     pause(ms: number): void { m.paused = true; a.pause(); for (let i = 0; i < Math.round(ms * 0.12); i++) m.step() },
@@ -335,6 +336,12 @@ describe('スライムの鳴り分け', () => {
     for (const [land, every] of [[0.05, 1], [0.1, 1], [0.16, 2], [0, 4], [0.05, 4], [0.1, 4]] as const) expect(await run(land, every), `先回り${land * 1000} ms ${120 / every} fps`).toEqual(base)
   })
 
+  for (const id of ['rear-corner', 'two-at-once'] as const) it(`${id}: 予約を見に行く間隔と位相を60・30 fpsで変えても、同じ音が鳴る`, async () => {
+    const run = async (land: number, look: number, phase: number) => { const m = await rig(id, { land, melt: land, look, phase }); m.until(over(m)); for (let i = 0; i < 120; i++) m.step(); return sung(m) }
+    const base = await run(0, 2, 0)
+    for (const [land, look, phase] of [[0.1, 2, 1], [0, 4, 0], [0.05, 4, 1], [0.1, 4, 2], [0.1, 4, 3], [0.012, 4, 0]] as const) expect(await run(land, look, phase), `先回り${land * 1000} ms ${120 / look} fps 位相${phase}`).toEqual(base)
+  })
+
   it('強さの段をまたいでも、直前の2つと同じ主音は続かない', async () => {
     const m = await bare()
     for (let i = 0; i < 40; i++) m.hit({ approach: [4, 7, 9, 13][(i * 7) % 4]! })
@@ -390,6 +397,51 @@ describe('スライムの鳴り分け', () => {
     expect(m.a.stats.map(s => s.id)).toEqual([61])
   })
 
+  // 9 が予定した塊。相手は 1(番号が小さい)か 12(大きい)。法線は二つめから一つめへ向く
+  for (const lead of [0, 0.1]) for (const mate of [1, 12]) for (const early of [0.02, 0.03, 0.04, 0.06]) it(`先回り${lead * 1000} ms、相手${mate}: 着く${early * 1000} ms前に同じ相手の横へ触れても、主音は支えの面で一度だけ鳴る`, async () => {
+    const m = await bare(), main = landing(9, 0.2, 0, { pair: mate }), turn = mate > 9, pair = turn ? [12, 9] as const : [9, 1] as const
+    const side = { ...main.contact, id: 61, pair, normal: [1, 0, 0] as const, approach: 6 }
+    m.a.plan([main], 0); if (lead) m.a.lead(lead, 1)
+    m.pass(0.2 - early); m.a.feed([{ ...side, timeSec: 0.2 - early }])
+    m.pass(early); m.a.feed([{ ...side, phase: 'persist', timeSec: m.sec }, { ...main.contact, id: 62, pair, normal: turn ? [0, -1, 0] : [0, 1, 0], timeSec: 0.2 }])
+    m.pass(0.1)
+    expect(m.a.stats.map(s => s.id)).toEqual([62]); expect(m.a.stats[0]!.power).toBeCloseTo(0.643, 2)
+  })
+  it('下からの支えに触れず、横だけで受け止められた着地も、一度だけ鳴る', async () => {
+    for (const lead of [0, 0.1]) {
+      const m = await bare(), main = landing(9, 0.2, 0)
+      m.a.plan([main], 0); if (lead) m.a.lead(lead, 1)
+      m.pass(0.19); m.a.feed([{ ...main.contact, id: 65, normal: [1, 0, 0], timeSec: m.sec }])
+      m.pass(0.2)
+      expect(m.a.stats.map(s => s.id)).toEqual([65]); expect(m.a.voiceCount).toBe(1)
+    }
+  })
+  for (const gap of [0.03, 0.05, 0.069, 0.071]) for (const [name, approach] of [['弱い', 3], ['強い', 8]] as const) it(`着く${gap * 1000} ms前に、関わりのない二つが近くで${name}音を立てても消えない`, async () => {
+    const run = async (planned: boolean) => {
+      const m = await bare(), main = landing(9, 0.2, 0)
+      if (planned) m.a.plan([main], 0)
+      m.pass(0.2 - gap); m.a.feed([{ ...main.contact, id: 50, pair: [4, 3], point: [2.5, 1, 1.5], approach, timeSec: 0.2 - gap }])
+      m.pass(gap); m.a.feed([{ ...main.contact, id: 51, timeSec: 0.2 }])
+      return m.a.stats.filter(s => s.id >= 0).map(s => s.id)
+    }
+    expect(await run(true)).toEqual([50, 51]); expect(await run(false)).toEqual([50, 51])
+  })
+  it('着く前に自分が壁をかすめた音は、着地に任せる', async () => {
+    const m = await bare(), main = landing(9, 0.2, 0)
+    m.a.plan([main], 0); m.pass(0.15); m.a.feed([{ ...main.contact, id: 50, pair: [9, 'wall'], normal: [1, 0, 0], approach: 3, timeSec: m.sec }])
+    m.pass(0.05); m.a.feed([{ ...main.contact, id: 51, timeSec: 0.2 }])
+    expect(m.a.stats.map(s => s.id)).toEqual([51])
+  })
+  it('近くへ続けて着く二つは、触れる順が予定と逆でも、30 ms を境にまとまるか別々に鳴る', async () => {
+    for (const [gap, near, want] of [[0.02, true, 1], [0.045, true, 2], [0.02, false, 2]] as const) {
+      const m = await bare(), p = landing(9, 0.2, 0), q = landing(10, 0.2 + gap, 0, { pair: 2, point: near ? [2.5, 1, 1.5] : [3.9, 1, 3.5] })
+      // 遅い方を先に予定へ入れる
+      m.a.plan([q], 0); m.a.plan([p], 0); m.a.lead(0.05, 1)
+      m.pass(0.2); m.a.feed([{ ...p.contact, id: 71, timeSec: 0.2 }]); m.pass(gap); m.a.feed([{ ...q.contact, id: 72, timeSec: 0.2 + gap }]); m.pass(0.1)
+      expect(m.a.stats.filter(s => s.id >= 0).length, `${gap} ${near}`).toBe(want)
+    }
+  })
+
   for (const id of ['rear-corner', 'two-at-once', 'raised-foot'] as const) it(`${id}: 着く直前に角へ触れても、一回の着地は一音`, async () => {
     const m = await rig(id, { land: 0.05 })
     m.until(over(m))
@@ -415,6 +467,26 @@ describe('スライムの鳴り分け', () => {
     expect(first.contactSec).toBeUndefined()
     expect(sung(m).main).toEqual(sung(plain).main)
     expect(m.a.stats.filter(s => s.id >= 0 && s.name === first.name && s.power === first.power).length).toBe(1)
+  })
+
+  /** 出口まで届くうちに鳴り始めた、この素材の回数 */
+  const begun = (m: Rig, name: string): number => m.ctx.sources.filter(s => s.url.includes(`/${name}.`) && real(s)).length
+  for (const wait of [1, 3, 7]) for (const ms of [60, 139, 141, 250]) it(`着地の予約から${wait}刻み後に${ms} ms止めても、主音は一度だけ始まる`, async () => {
+    const plain = await rig('rear-corner', { land: 0.1 }); plain.until(over(plain))
+    const m = await rig('rear-corner', { land: 0.1 }), plans = () => (m.a as unknown as { plans: { voice: unknown }[] }).plans
+    m.until(() => plans().some(p => p.voice)); const first = m.a.stats.at(-1)!.name!
+    for (let i = 1; i < wait; i++) m.step()
+    m.pause(ms); m.resume(); m.until(over(m))
+    expect(begun(m, first)).toBe(begun(plain, first)); expect(sung(m).main).toEqual(sung(plain).main)
+    expect(m.a.stats.filter(s => s.contactSec === undefined && s.cut === undefined)).toEqual([])
+  })
+  it('鳴り始めの前後で続けて止めても、主音は一度だけ始まる', async () => {
+    const plain = await rig('rear-corner', { land: 0.1 }); plain.until(over(plain))
+    const m = await rig('rear-corner', { land: 0.1 }), plans = () => (m.a as unknown as { plans: { voice: unknown }[] }).plans
+    m.until(() => plans().some(p => p.voice)); const first = m.a.stats.at(-1)!.name!
+    for (const ms of [250, 60, 250, 250]) { m.pause(ms); m.resume(); m.step(); m.step() }
+    m.until(over(m))
+    expect(begun(m, first)).toBe(begun(plain, first)); expect(sung(m).main).toEqual(sung(plain).main)
   })
 
   it('やり直すと、予定も、離れた記憶も、鳴っていた細部も残らない', async () => {

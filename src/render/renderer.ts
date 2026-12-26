@@ -460,7 +460,7 @@ export class JellyRenderer {
     // つなぎ目を張り直すのは1フレームに一つ。触れた直後はまだ形に出ないので、遅れは見えない
     for (const v of this.unbound) { this.unbound.delete(v); if (this.views.get(v.body.id) === v) { this.weld(v); break } }
     this.shed.clear()
-    this.blend.sync(bonds, this.bodies())
+    this.blend.sync(bonds, this.bodies(), move <= 0)
     for (const v of this.views.values()) {
       const o = (MAX_BLOBS * 3 + v.slot) * 4, { body } = v, back = (1 - alpha) / PHYS.hz
       for (let i = 0; i < 3; i++) d[o + i] = body.mode === 'held' ? 0 : body.pos[i]! - body.comV[i]! * back - body.aimPos[i]!

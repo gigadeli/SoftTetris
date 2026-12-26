@@ -51,6 +51,23 @@ type Cell = {
   sum: number; key: string
   used: boolean; frozen: boolean
   a: Uint8Array | null; s: Uint8Array | null
+  /** 溶け始めた瞬間の色と、その細かさ。画質を替えても、ここから写し直す */
+  kept: { a: Uint8Array; s: Uint8Array; res: number } | null
+}
+/** 立体の色見本を、別の細かさへなめらかに写す */
+export function resample(from: Uint8Array, n: number, m: number): Uint8Array {
+  if (n === m) return from.slice()
+  const out = new Uint8Array(m * m * m * 4), lo = new Int32Array(m), k = new Float32Array(m)
+  for (let i = 0; i < m; i++) { const x = Math.min(n - 1, Math.max(0, ((i + 0.5) * n) / m - 0.5)); lo[i] = Math.min(n - 2, Math.floor(x)); k[i] = x - lo[i]! }
+  for (let z = 0, o = 0; z < m; z++) for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) for (let c = 0; c < 4; c++) {
+    let v = 0
+    for (let q = 0; q < 8; q++) {
+      const dx = q & 1, dy = (q >> 1) & 1, dz = q >> 2, w = (dx ? k[x]! : 1 - k[x]!) * (dy ? k[y]! : 1 - k[y]!) * (dz ? k[z]! : 1 - k[z]!)
+      if (w) v += w * from[(((lo[z]! + dz) * n + lo[y]! + dy) * n + lo[x]! + dx) * 4 + c]!
+    }
+    out[o++] = v + 0.5
+  }
+  return out
 }
 
 /**
@@ -68,6 +85,8 @@ export class Blend {
   private dirty = false
   private sent = 0
   private brushed = 0
+  /** 画質を替えて地図を作り直した。止まっていても一度は送る */
+  private remade = false
   private A!: Uint8Array
   private S!: Uint8Array
   // 塗るときの作業用
@@ -99,8 +118,11 @@ export class Blend {
     if (res === this.res && veins === this.veins) return false
     this.res = res; this.veins = veins
     this.make()
-    for (const c of this.shown) if (c) { c.a = c.s = null; c.sum = -1; if (c.used) this.paint(c) }
-    this.dirty = true
+    for (const c of this.shown) if (c) {
+      if (c.frozen && c.kept) { c.a = resample(c.kept.a, c.kept.res, res); c.s = resample(c.kept.s, c.kept.res, res); this.blit(c); continue }
+      c.a = c.s = null; c.sum = -1; if (c.used) this.paint(c)
+    }
+    this.dirty = this.remade = true; this.sent = 0
     return true
   }
 
@@ -111,15 +133,17 @@ export class Blend {
   }
 
   /** 溶け始めた層の色を、液膜へ渡し終えるまで今のまま保つ */
-  freeze(cells: readonly V3[]): void { for (const c of cells) { const o = this.shown[at(c)]; if (o) { o.frozen = o.used; o.near = [] } } }
-  thaw(): void { for (const [i, c] of this.shown.entries()) if (c?.frozen) { c.frozen = false; this.wipe(i) } }
+  freeze(cells: readonly V3[]): void { for (const c of cells) { const o = this.shown[at(c)]; if (o) { o.frozen = o.used; o.near = []; o.kept = o.used && o.a && o.s ? { a: o.a, s: o.s, res: this.res } : null } } }
+  thaw(): void { for (const [i, c] of this.shown.entries()) if (c?.frozen) { c.frozen = false; c.kept = null; this.wipe(i) } }
 
   /** いま混ざった色を持っているマスか */
   holds(c: V3): boolean { return !!this.shown[at(c)]?.used }
 
-  /** 1フレームぶん進める。塗り直すのは進んだマスだけで、時間を決めて少しずつ */
-  sync(bonds: { all: readonly Bond[]; stamp: number }, bodies: Iterable<SoftBody>): void {
+  /** 1フレームぶん進める。塗り直すのは進んだマスだけで、時間を決めて少しずつ。still なら遊びは止まっているので、最後に見せた色のまま待つ */
+  sync(bonds: { all: readonly Bond[]; stamp: number }, bodies: Iterable<SoftBody>, still = false): void {
     const moved = bonds.stamp !== this.stamp || this.stamp < 0
+    if (still && !moved && !this.remade) return
+    this.remade = false
     if (moved) { this.stamp = bonds.stamp; this.lay(bonds.all, bodies) }
     const n = this.shown.length, from = performance.now()
     // ふだんの塗り直しは一度に一つ。変化は秒単位なので、間を空けても段は見えない。大きく遅れたマスだけは続けて塗る
@@ -154,7 +178,7 @@ export class Blend {
       const key = `${id}/${cell.join()}`
       // 番号が変わった塊は、同じ場所に塗ってあった色を引き継ぐ
       let c = this.cells.get(key)
-      if (!c) { const o = old.get(i); c = o && !o.frozen && !this.alive(o, own) ? o : { near: [], color: body.color, owner: body, at: -1, sum: 0, key: '', used: false, frozen: false, a: null, s: null } }
+      if (!c) { const o = old.get(i); c = o && !o.frozen && !this.alive(o, own) ? o : { near: [], color: body.color, owner: body, at: -1, sum: 0, key: '', used: false, frozen: false, a: null, s: null, kept: null } }
       c.owner = body; c.color = body.color; c.near = []
       kept.set(key, c); live.add(c); side.set(i, c); next[i] = c
     }
