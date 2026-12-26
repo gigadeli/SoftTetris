@@ -18,7 +18,8 @@
     "shots": "node scripts/shots.mjs",
     "listen": "node scripts/listen.mjs",
     "melt": "node scripts/melt.mjs",
-    "slime": "node scripts/slime.mjs"
+    "slime": "node scripts/slime.mjs",
+    "gameplay": "node scripts/gameplay.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

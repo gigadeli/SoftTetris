@@ -19,10 +19,14 @@
 <canvas id="view" aria-label="透明な箱とスライム"></canvas>
 
 <header id="hud" hidden>
-  <dl class="score">
-    <div><dt>面</dt><dd id="cleared">0</dd></div>
-    <div><dt>れんさ</dt><dd id="chain">0</dd></div>
-  </dl>
+  <div class="score">
+    <p class="points"><span>スコア</span><b id="score">0</b></p>
+    <p id="gain" role="status" aria-live="polite"><span></span><b></b></p>
+    <dl>
+      <div><dt>消した面</dt><dd id="cleared">0</dd></div>
+      <div><dt>最大れんさ</dt><dd id="chain">0</dd></div>
+    </dl>
+  </div>
   <nav class="tools">
     <button id="mute" class="icon" aria-pressed="false" aria-label="音を消す"></button>
     <button id="pause" class="icon" aria-label="一時停止"></button>
@@ -56,10 +60,20 @@
 </section>
 
 <section id="paused" class="sheet" role="dialog" aria-label="ひとやすみ">
-  <h2>ひとやすみ</h2>
-  <button id="resume" class="drop">つづける</button>
+  <div class="part">
+    <h2>ひとやすみ</h2>
+    <button id="resume" class="drop">つづける</button>
+    <dl id="now" class="result">
+      <div><dt>いまのスコア</dt><dd id="nscore">0</dd></div>
+      <div><dt>自己ベスト</dt><dd id="nbest">0</dd></div>
+    </dl>
+    <p id="rule">ひとつ置くと10点。面は、いちどに消した数の2乗×100点で、れんさのたびに2倍、3倍と増えます。</p>
+    <p id="how"></p>
+  </div>
+  <div class="part">
   <div class="settings">
     <label>音量<input id="volume" type="range" min="0" max="100" step="1"></label>
+    <label id="wallrow" for="wall"><span>箱の壁の濃さ<output id="wallnow" for="wall"></output></span><input id="wall" type="range" min="0" max="100" step="1"></label>
     <label>自動で落とす<select id="auto"><option value="0">しない</option><option value="12">12秒</option><option value="7">7秒</option></select></label>
     <label>画質<select id="quality"><option value="auto">自動</option><option value="high">高</option><option value="medium">中</option><option value="low">軽い</option></select></label>
   </div>
@@ -67,10 +81,16 @@
     <button id="restart" class="text">はじめから</button>
     <button id="home" class="text">最初の画面へ</button>
   </div>
+  </div>
 </section>
 
 <section id="over" class="sheet" role="dialog" aria-label="おしまい">
   <h2>もう、置けるところがありません</h2>
+  <dl class="result main">
+    <div><dt>スコア</dt><dd id="rscore">0</dd></div>
+    <div><dt>自己ベスト</dt><dd id="rbest">0</dd></div>
+  </dl>
+  <p id="topscore"></p>
   <dl class="result">
     <div><dt>消した面</dt><dd id="rcleared">0</dd></div>
     <div><dt>最大れんさ</dt><dd id="rchain">0</dd></div>

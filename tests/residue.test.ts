@@ -133,9 +133,15 @@ describe('解放のあとに残る液', () => {
   it('箱の壁まで届いた所も含めて、面がいつも閉じている', () => {
     // 二つの三角形が、向かい合わせに一度ずつ使う辺だけでできていること
     let edges = 0, touching = 0
-    for (const id of ['rear-corner', 'cascade'] as const) {
+    for (const [id, pushed] of [['rear-corner', false], ['cascade', false], ['rear-corner', true]] as const) {
       const t = released(id)
+      // ふつうの流れでは壁に届くか届かないかなので、壁と角へ確実に寄せた場面も通す
+      const brim = (): void => {
+        const { swarm: s } = t.residue, R = RESIDUE.wall, l = t.residue.levels.findIndex(q => q.live > 0), g = t.residue.levels[l]!.ground
+        for (let i = 0; i < 16; i++) for (const [x, z] of [[R, i / 4 + 0.1], [4 - R, i / 4 + 0.1], [i / 4 + 0.1, R], [i / 4 + 0.1, 4 - R]] as const) if (g.firm[cellOf(x, z)] && g.solid[cellOf(x, z)]! < 0.05) for (let q = 0; q < 2; q++) s.add(x, z, l, i % 6, 0.5, 1, RULES.squeezeTicks + RESIDUE.life, t.residue.waves[0]!.id)
+      }
       for (let k = 0; k < 350; k += 10) {
+        if (pushed && k === 60) brim()
         for (const y of t.residue.shape(1)) {
           const m = t.residue.levels[y]!.mesh!, open = new Map<string, number>(), at = (v: number) => [0, 1, 2].map(q => m.pos[v * 3 + q]!.toFixed(4)).join()
           for (let i = 0; i < m.count; i += 3) for (let e = 0; e < 3; e++) {
@@ -216,6 +222,27 @@ describe('解放のあとに残る液', () => {
   })
 })
 
+describe('残液の水っぽさ', () => {
+  it('溶けている膜の動きは変わらず、残液になってから0.3秒ほどで移る', () => {
+    const t = released('two-at-once'), { swarm: s, waves } = t.residue, w = waves[0]!, seen: number[] = []
+    while (w.t <= FILM_END) t.tick()
+    // 膜の粒は、残液用の値を読まない
+    const keep = { ...RESIDUE.thin }, film = (): string => { const m = released('two-at-once').melts[0]!; return m.sheets.map(q => createHash('md5').update(Buffer.from(q.gather.x.slice().buffer)).digest('hex')).join() }
+    const a = film(); Object.assign(RESIDUE.thin, { visc: 1, drag: 1 }); const b = film(); Object.assign(RESIDUE.thin, keep)
+    expect(b).toBe(a)
+    for (let k = 0; k < 40; k++) { seen.push(s.thin[0]!); t.tick() }
+    expect(seen[0]).toBe(0)
+    seen.forEach((v, k) => { if (k) { expect(v).toBeGreaterThanOrEqual(seen[k - 1]!); expect(v - seen[k - 1]!).toBeLessThan(0.1) } })
+    expect(seen[Math.round(RESIDUE.thin.over * HZ) + 2]).toBe(1)
+  })
+  it('厚みは縁の値の比まで、飛ばずに薄くなる。重なった新しい波は、膜の厚みから始まる', () => {
+    const at = (rim: number) => { const keep = RESIDUE.thin.rim; RESIDUE.thin.rim = rim; const t = released('two-at-once'), out: number[] = []; for (let k = 0; k < 40; k++) { t.tick(); if (t.residue.waves[0]!.t <= FILM_END) continue; let v = 0; for (const y of t.residue.shape(1)) { const m = t.residue.levels[y]!.mesh!; for (let o = 0; o < m.thick.length; o++) if (m.field.phi[o]! > SHORE) v += Math.max(0, m.thick[o]!) } out.push(v) } RESIDUE.thin.rim = keep; return out }
+    const same = at(RESIDUE.rim), thin = at(RESIDUE.thin.rim), r = thin.map((v, k) => v / same[k]!)
+    expect(r[0]).toBeCloseTo(1, 3)
+    r.forEach((v, k) => { if (k) expect(Math.abs(v - r[k - 1]!)).toBeLessThan(0.015) })
+    expect(r.at(-1)!).toBeGreaterThan(RESIDUE.thin.rim / RESIDUE.rim - 0.03); expect(r.at(-1)!).toBeLessThan(0.95)
+  })
+})
 describe('波と時計', () => {
   it('次の消去で前の液は消えず、寿命も延びない。二つの波はそれぞれの時刻に終わる', () => {
     const t = released('cascade', 1), r = t.residue

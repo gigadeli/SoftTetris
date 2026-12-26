@@ -60,7 +60,7 @@ export function board(of: string | Case | Laid, wet?: QualityName) {
   for (const e of [...back, ...last]) s.handle(e, g)
   if (!c.shape) {
     (g as unknown as { enter(p: string, n: number): void }).enter('impact', RULES.impactWait)
-    s.handle({ type: 'land', blob: [...g.board.blobs.values()].at(-1)! }, g)
+    s.handle({ type: 'land', blob: [...g.board.blobs.values()].at(-1)!, gain: 0, score: 0 }, g)
   }
   const t = {
     c, g, s, residue, melts, pours, plans, calls, log, clears: [] as number[], refalls: [] as number[], far: 0,

@@ -19,6 +19,7 @@ uniform mat4 uLightMat;
 uniform sampler2D uLightMap;
 uniform sampler3D uVol;
 uniform float uGuide;
+uniform float uWall;   // 箱の壁の濃さ 0..1
 uniform vec2 uStudio;               // 照明の向き(cos, sin)。視点の基準方位に合わせて回す
 
 #define PI 3.14159265
@@ -149,7 +150,7 @@ vec3 pedestalTop(vec3 p, float detail) {
   float d = sdRound2(p.xz - 2.0, vec2(2.11), 0.24);
   float inside = fall(-0.02, 0.02, d);
   // 壁を通る光はわずかに弱まり、縁の外に細い影を落とす
-  float wall = 1.0 - 0.10 * exp(-d * d * 60.0);
+  float wall = 1.0 - 0.10 * uWall * exp(-d * d * 60.0);
   vec3 c = base * (key * 0.56 * wall + tint * ao * 0.34);
   // アクリルの底面の縁で分かれた光。光の抜ける手前側に強く出る
   vec2 q = p.xz - 2.0;
@@ -158,7 +159,7 @@ vec3 pedestalTop(vec3 p, float detail) {
   float patch_ = 0.35 + 0.65 * smoothstep(0.35, 0.75, noise2(vec2(along * 1.1 + 3.7, 1.3)));
   float e = d - 0.10;
   vec3 disp = rainbow(e * 3.6 + along * 0.24 + 0.05) * exp(-e * e * 26.0);
-  c += (disp - 0.18 * exp(-e * e * 26.0)) * 0.26 * front * patch_ * key;
+  c += (disp - 0.18 * exp(-e * e * 26.0)) * 0.26 * uWall * front * patch_ * key;
   if (inside > 0.0 && uGuide > 0.0) {
     vec2 g = abs(fract(p.xz + 0.5) - 0.5);
     vec2 w = vec2(0.012) + 0.6 / uPxPerUnit;
@@ -641,7 +642,8 @@ void main() {
   refl *= (1.0 - 0.55 * corner) * (1.0 - over_ * mix(0.65, 0.85, corner) * (1.0 - lid));
   vec3 plain = vec3(0.90, 0.87, 0.97);
   vec3 col = mix(plain, edge, rim) * a + refl;
-  outColor = vec4(col, a);
+  // 色はアルファを掛けた形で重ねる。反射も含めて一緒に薄め、0で背景そのものに戻す
+  outColor = vec4(col, a) * uWall;
 }
 `
 
@@ -680,6 +682,7 @@ void main() {
     a = max(max(e * 0.92, in_ * 0.75) * dash, uValid > 0.5 ? 0.24 : 0.10);
     c = mix(mix(uTint, uTint * uTint * 0.55, e), vec3(1.0), in_);
     a *= mix(1.0, 0.62, hidden);
+    if (vInfo.x < 0.5 && vInfo.y > 0.5) a *= 0.42;   // 狙っているだけの列は控えめに
   } else {
     vec2 q = vUv - 0.5;
     float s = sin(vInfo.w), k = cos(vInfo.w);

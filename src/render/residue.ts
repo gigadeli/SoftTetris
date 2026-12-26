@@ -58,13 +58,15 @@ export class PoolMesh {
   readonly crest: Float32Array; readonly thick: Float32Array
   /** 色。[吸収 rgb, 散乱 rgb, 重み] */
   readonly tint: Float32Array
+  /** 格子の点ごとの水っぽさ。tint と同じ重みで積もる */
+  readonly thin: Float32Array
   readonly node: Int32Array; readonly edge: Int32Array
 
   constructor(readonly res: number) {
     const n = (this.n = res * 4 + 1), a = n * n, cap = a * 2 + 6000, f = () => new Float32Array(a)
     this.field = new Field(res)
     this.crest = f(); this.thick = f()
-    this.tint = new Float32Array(a * 7); this.node = new Int32Array(a); this.edge = new Int32Array(a * 3)
+    this.thin = f(); this.tint = new Float32Array(a * 7); this.node = new Int32Array(a); this.edge = new Int32Array(a * 3)
     this.pos = new Float32Array(cap * 3); this.nor = new Float32Array(cap * 3); this.lay = new Float32Array(cap * 4)
     this.index = new Uint32Array((n - 1) * (n - 1) * 42)
   }
@@ -181,13 +183,15 @@ export class Residue {
     for (const r of this.rings) r.age++
     this.rings = this.rings.filter(r => r.age < 60)
   }
-  /** 時間がたつほど液は寄り集まり、ごく遅い流れに乗って形を変え続ける */
+  /** 膜から替わったあと少しかけて水っぽくなり、時間がたつほど寄り集まり、ごく遅い流れに乗って形を変え続ける */
   private flow(): void {
-    const { swarm: s } = this, { drift, tighten, mood } = RESIDUE
+    const { swarm: s } = this, { drift, tighten, mood, thin } = RESIDUE
     for (let i = 0; i < s.n; i++) {
       const w = this.wave(s.wave[i]!)
       if (!w) continue
-      const t = (w.t - RULES.squeezeTicks) * TICK, k = drift * mood.drag * TICK * ease(0, 0.8, t), x = s.x[i]!, z = s.z[i]!, a = w.id * 1.7 + s.lv[i]!
+      // 抵抗が変わっても、流れの速さは変わらない
+      s.thin[i] = ease(0, thin.over, (w.t - FILM_END - 1) * TICK)
+      const t = (w.t - RULES.squeezeTicks) * TICK, k = drift * mix(mood.drag, thin.drag, s.thin[i]!) * TICK * ease(0, 0.8, t), x = s.x[i]!, z = s.z[i]!, a = w.id * 1.7 + s.lv[i]!
       s.rest[i] = RESIDUE.dense0 * (1 + tighten * ease(0.4, 4.6, t))
       s.vx[i]! += k * Math.sin(1.9 * z + 0.5 * t + a) * Math.cos(0.8 * x - 0.3 * t); s.vz[i]! -= k * Math.sin(1.9 * x - 0.4 * t + a * 1.3) * Math.cos(0.8 * z + 0.35 * t)
     }
@@ -436,8 +440,8 @@ export class Residue {
   }
 
   private surface(l: Level, y: number, u: number): void {
-    const { swarm: s } = this, m = l.mesh!, { n, field, thick, crest, tint, res } = m, { base, fill } = m.bed!, { phi, X } = field, { link } = l.ground
-    field.clear(); tint.fill(0)
+    const { swarm: s } = this, m = l.mesh!, { n, field, thick, crest, tint, thin, res } = m, cut = 1 - RESIDUE.thin.rim / RESIDUE.rim, { base, fill } = m.bed!, { phi, X } = field, { link } = l.ground
+    field.clear(); tint.fill(0); thin.fill(0)
     for (let i = 0; i < s.n; i++) {
       if (s.lv[i] !== y) continue
       const w = this.wave(s.wave[i]!)
@@ -446,7 +450,7 @@ export class Residue {
       if (a <= 0.004) continue
       const from = cellOf(x, z) * 16
       field.splat(x, z, s.size[i]!, a, link, from)
-      stain(m, x, z, a, s.col[i]!, link, from)
+      stain(m, x, z, a, s.col[i]!, link, from, s.thin[i]!)
     }
     field.settle()
     const rings = this.rings.filter(r => r.lv === y && r.cells.length)
@@ -456,7 +460,8 @@ export class Residue {
         const t = (r.age - 1 + u) * TICK, d = away(r.cells, X[ix]!, X[iz]!)[0] - RESIDUE.rippleSpeed * t
         T += RESIDUE.ripple * r.force * Math.exp(-((d / 0.13) ** 2) - t * 3.4)
       }
-      thick[o] = T + depthOf(phi[o]!); crest[o] = base[o]! + T
+      const w = tint[o * 7 + 6]!
+      thick[o] = T + depthOf(phi[o]!) * (w > 1e-9 ? 1 - cut * (thin[o]! / w) : 1); crest[o] = base[o]! + T
     }
     this.weave(l, y, res)
   }
@@ -565,7 +570,7 @@ export class Residue {
     const l = this.levels[y]!, m = (l.mesh ??= new PoolMesh(this.res))
     const { tint, n, field: { X } } = m, grains = this.grains
     tint.fill(0); grains.length = 0
-    g.each(t, (x, z, _r, a, i) => { stain(m, x, z, a, g.col[i]!, TOGETHER, 0); if (a > 0.05) grains.push(x, z, g.col[i]!) })
+    g.each(t, (x, z, _r, a, i) => { stain(m, x, z, a, g.col[i]!, TOGETHER, 0, 0); if (a > 0.05) grains.push(x, z, g.col[i]!) })
     // 粒の届かない角や壁ぎわは、いちばん近い粒の色を延ばす
     if (grains.length) for (let k = 0, o = 0; k < n * n; k++, o += 7) {
       if (tint[o + 6]! > FAINT) continue
@@ -628,7 +633,7 @@ function slope(q: Float32Array, a: number, b: number, k: number, n: number, res:
   return a === b ? one(a) : mix(one(a), one(b), k)
 }
 /** 色は、いちばん近い粒のものがほとんどを占める。境目だけが少し混ざる */
-function stain({ n, field: { X }, tint, res }: PoolMesh, x: number, z: number, a: number, color: number, link: ArrayLike<number>, from: number): void {
+function stain({ n, field: { X }, tint, thin, res }: PoolMesh, x: number, z: number, a: number, color: number, link: ArrayLike<number>, from: number, loose: number): void {
   const R = 0.64, i2 = 1 / (R * R), j = JELLIES[color % JELLIES.length]!
   const x0 = Math.max(0, Math.ceil((x - R) * res)), x1 = Math.min(n - 1, Math.floor((x + R) * res)), z0 = Math.max(0, Math.ceil((z - R) * res)), z1 = Math.min(n - 1, Math.floor((z + R) * res))
   for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
@@ -637,6 +642,7 @@ function stain({ n, field: { X }, tint, res }: PoolMesh, x: number, z: number, a
     const t2 = t * t, t4 = t2 * t2, w = t4 * t4 * a * (link[from + Math.min(3, X[iz]! | 0) * 4 + Math.min(3, X[ix]! | 0)]! + 1e-3), o = (iz * n + ix) * 7
     tint[o]! += w * j.absorb[0]; tint[o + 1]! += w * j.absorb[1]; tint[o + 2]! += w * j.absorb[2]
     tint[o + 3]! += w * j.scatter[0]; tint[o + 4]! += w * j.scatter[1]; tint[o + 5]! += w * j.scatter[2]; tint[o + 6]! += w
+    thin[iz * n + ix]! += w * loose
   }
 }
 /** 支えのマス c の上面に並ぶ 4×4 の粒子 */

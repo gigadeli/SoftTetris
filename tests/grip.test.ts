@@ -21,7 +21,7 @@ function setup(turn = 0, top = false, start: { x: number; z: number } = { x: 1, 
   const s = scene(turn, top), game = new Game(1), log: string[] = []
   game.hold('bar', 0, start)
   for (let i = 0; i < 90; i++) game.tick()
-  const host = { game, playing: true, eye: s.eye, slide: (a: number) => { log.push('slide' + a.toFixed(2)); s.rig.drag = a }, turn: (k: number) => { log.push('turn' + k) }, far: () => { log.push('far') } }
+  const host = { game, playing: true, eye: s.eye, slide: (a: number) => { log.push('slide' + a.toFixed(2)); s.rig.drag = a }, turn: (k: number) => { log.push('turn' + k) }, far: () => { log.push('far') }, drop: () => { log.push('drop'); game.release(false) } }
   const grip = new Grip(host)
   const e = (p: readonly [number, number], time = 0, touch = true, id = 1): Point => ({ id, x: p[0], y: p[1], touch, time })
   const pos = () => [game.piece!.x, game.piece!.z]
@@ -193,5 +193,92 @@ describe('離したあとと取り消し', () => {
       drag(k, a, [a[0] + dx, 700])
       expect(k.log.find(v => v.startsWith('turn')) ?? null).toBe(want); expect(k.pos()).toEqual([1, 1])
     }
+  })
+})
+
+describe('同じ所を二度押して落とす', () => {
+  type K = ReturnType<typeof setup>
+  const tap = (k: K, at: readonly [number, number], t: number, touch = true, id = 1, len = 60) => { k.grip.down(k.e(at, t, touch, id)); k.grip.up(k.e(at, t + len, touch, id)); k.grip.cancel(id) }
+  const drops = (k: K) => k.log.filter(v => v === 'drop').length
+  const floor = (k: K, x: number, z: number) => k.at(x + 0.5, 0, z + 0.5)
+
+  it.each(VIEWS)('方位%i 真上%s: 一度目で動き、二度目でその列へ一度だけ落ちる。三度目は数えない', (turn, top) => {
+    for (const touch of [true, false]) for (const [x, z] of [[0, 0], [3, 3], [1, 2]] as const) {
+      const k = setup(turn, top), at = floor(k, x, z)
+      tap(k, at, 0, touch, 1)
+      const aim = k.game.target()!.cells.map(c => c.join())
+      expect(aim).toContain([x, 0, z].join()); expect(drops(k)).toBe(0); expect(k.game.isReleasing || k.game.phase === 'fall').toBe(false)
+      for (let i = 0; i < 6; i++) k.game.tick()
+      // タッチでは、触れるたびに番号が変わる
+      tap(k, at, 160, touch, touch ? 2 : 1); tap(k, at, 300, touch, touch ? 3 : 1)
+      expect(drops(k)).toBe(1); expect(k.game.phase === 'fall' || k.game.isReleasing).toBe(true)
+      while (!k.game.board.blobs.size) k.game.tick()
+      expect(k.game.board.cells().map(c => c.join()).sort()).toEqual(aim.sort()); expect(k.game.drops).toBe(1)
+    }
+  })
+  it('すでにその列にいても、ピースの上でも、二度押しで落ちる', () => {
+    const a = setup(0, true, { x: 1, z: 1 }), at = floor(a, 1, 1)
+    tap(a, at, 0); tap(a, at, 150); expect(drops(a)).toBe(1)
+    const b = setup(), top = b.at(1.5, b.p.at.p[1], 1.5)
+    expect(b.grip.look(b.eye(), ...top)?.kind).toBe('piece')
+    tap(b, top, 0); expect(b.pos()).toEqual([1, 1]); tap(b, top, 150); expect(drops(b)).toBe(1)
+  })
+  it('間が空く、離れすぎる、長く押す、手が違うと落ちない', () => {
+    for (const touch of [true, false]) {
+      const ms = touch ? POINTER.twiceTouch : POINTER.twiceMouse, px = touch ? POINTER.nearTouch : POINTER.nearMouse
+      const go = (gap: number, off: number, len = 60, other = touch) => { const k = setup(0, true), at = floor(k, 2, 2); tap(k, at, 0, touch); tap(k, [at[0] + off, at[1]], 60 + gap - len, other, 2, len); return drops(k) }
+      expect([go(ms, 0), go(ms + 1, 0), go(200, px), go(200, px + 0.5)]).toEqual([1, 0, 1, 0])
+      expect(go(200, 0, 60, !touch)).toBe(0)
+      const k = setup(0, true), at = floor(k, 2, 2); tap(k, at, 0, touch, 1, POINTER.tapMs + 10); tap(k, at, POINTER.tapMs + 100, touch, 2); expect(drops(k)).toBe(0)
+    }
+  })
+  it('近い別の列なら、動いたピースが手前を隠していても、位置合わせになる', () => {
+    // 指の許す距離に二つの列が収まる、小さな画面
+    let tried = 0
+    for (const [turn, top] of VIEWS) for (const [x, z] of [[1, 1], [2, 1], [1, 2], [2, 2]] as const) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const k = setup(turn, top, { x: 0, z: 0 }), edge = k.at(x + 0.5 + dx * 0.5, 0, z + 0.5 + dz * 0.5), mid = floor(k, x, z), n = Math.hypot(edge[0] - mid[0], edge[1] - mid[1])
+      const near = (s: number): [number, number] => [edge[0] + (mid[0] - edge[0]) / n * s, edge[1] + (mid[1] - edge[1]) / n * s]
+      tap(k, near(5), 0); const first = k.pos().join()
+      for (let i = 0; i < 60; i++) k.game.tick()
+      tap(k, near(-5), 180, true, 2)
+      if (k.pos().join() === first) continue   // 端では、二つの列が同じ置き場所になる
+      tried++
+      expect(drops(k)).toBe(0); expect(k.game.target()!.cells.some(c => c[0] === x + dx && c[2] === z + dz)).toBe(true)
+    }
+    expect(tried).toBeGreaterThan(20)
+  })
+  it('引く、回す、動かす、視点を回す、ほかの操作を挟むと、一度目を忘れる', () => {
+    const between: [string, (k: K, at: readonly [number, number]) => void][] = [
+      ['引く', (k, at) => { k.grip.down(k.e(at, 90, true, 5)); k.grip.move(k.e([at[0] + 12, at[1]], 100, true, 5)); k.grip.move(k.e(at, 110, true, 5)); k.grip.up(k.e(at, 120, true, 5)) }],
+      ['回して戻す', k => { k.game.rotate(1, 1); k.game.rotate(1, -1) }], ['動かして戻す', k => { k.game.move(-1, 0); k.game.move(1, 0) }],
+      ['中止', k => { k.grip.cancel() }], ['別のボタン', k => { k.grip.abandon() }],
+      ['箱の外', k => { tap(k, [4, 700], 90, true, 6, 20) }],
+      ['やり直し', k => { const g = new Game(1); g.hold('bar', 0, { x: k.p.x, z: k.p.z }); (k.host as { game: Game }).game = g }],
+      ['次のピース', k => { k.game.hold('bar', 0, { x: k.p.x, z: k.p.z }) }],
+    ]
+    for (const [name, f] of between) {
+      const k = setup(0, true), at = floor(k, 2, 2)
+      tap(k, at, 0); f(k, at); tap(k, at, 200, true, 7)
+      expect(drops(k), name).toBe(0)
+    }
+  })
+  it('二度目が途中で一度でも遊びを越えたら、戻って離しても落ちない', () => {
+    for (const touch of [true, false]) {
+      const k = setup(0, true), at = floor(k, 2, 2), far = (touch ? POINTER.slackTouch : POINTER.slackMouse) + 1
+      tap(k, at, 0, touch); k.grip.down(k.e(at, 100, touch, 2)); k.grip.move(k.e([at[0] + far, at[1]], 120, touch, 2)); k.grip.move(k.e(at, 140, touch, 2)); k.grip.up(k.e(at, 160, touch, 2))
+      expect(drops(k)).toBe(0)
+    }
+  })
+  it('ほかの指が重なった押下と、取り消された指は数えない', () => {
+    const k = setup(0, true), at = floor(k, 2, 2)
+    k.grip.down(k.e(at, 0, true, 1)); k.grip.down(k.e(at, 10, true, 2)); k.grip.up(k.e(at, 50, true, 2)); k.grip.up(k.e(at, 60, true, 1))
+    tap(k, at, 150, true, 3); expect(drops(k)).toBe(0)
+    const c = setup(0, true); tap(c, at, 0); c.grip.down(c.e(at, 100, true, 2)); c.grip.cancel(2); c.grip.up(c.e(at, 150, true, 2)); tap(c, at, 200, true, 3)
+    expect(drops(c)).toBe(0)
+  })
+  it('壁だけを狙った一押しと、届かない列では、落とす一度目にならない', () => {
+    const k = setup(), wall = k.at(0.02, 4.5, 2)
+    expect(k.grip.look(k.eye(), ...wall)?.kind).toBe('wall')
+    tap(k, wall, 0); tap(k, wall, 150); expect(drops(k)).toBe(0)
   })
 })

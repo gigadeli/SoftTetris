@@ -6,13 +6,14 @@ export const base = process.env.URL ?? 'http://localhost:5178/'
 const cases = JSON.parse(readFileSync(new URL('../handoff/cases.json', import.meta.url), 'utf8')).drops
 
 /** 検証場つきでページを開き(lab が null なら通常の開始画面のまま)、window.setup(場面, 視点) を使えるようにする */
-export async function open({ width = 1200, height = 900, quality = 'high', dpr = 1, touch = false, lab = true, args = [] } = {}) {
+export async function open({ width = 1200, height = 900, quality = 'high', dpr = 1, touch = false, lab = true, args = [], url = base, before } = {}) {
   const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--ignore-gpu-blocklist', '--enable-gpu', '--autoplay-policy=no-user-gesture-required', ...args] })
   const c = await b.newContext({ viewport: { width, height }, deviceScaleFactor: dpr, hasTouch: touch, isMobile: touch }), p = await c.newPage()
   p.on('pageerror', e => { console.error(e.message); process.exitCode = 1 })
   p.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.log(m.type(), m.text().slice(0, 400)) })
   await p.addInitScript(q => localStorage.setItem('toron.v1', JSON.stringify({ quality: q })), quality)
-  await p.goto(base + (lab === null ? '' : lab ? '?lab&seed=4' : '?seed=4'))
+  await before?.(p)
+  await p.goto(url + (lab === null ? '' : lab ? '?lab&seed=4' : '?seed=4'))
   await p.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 })
   await p.evaluate(() => { document.getElementById('lab')?.remove() })
   await p.evaluate(install, cases)

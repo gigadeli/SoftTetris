@@ -70,6 +70,8 @@ export class JellyRenderer {
   /** 解像度の微調整。自動画質が使う */
   resScale = 1
   guide = 0
+  /** 箱の壁の濃さ 0..1。0なら、壁も壁由来の影や虹色も描かない */
+  wall = 1
   guideTint = new THREE.Color(1, 1, 1)
   guideValid = true
   veil = 0
@@ -142,7 +144,7 @@ export class JellyRenderer {
       uCam: u(new THREE.Vector3()), uViewProj: u(new THREE.Matrix4()),
       uRayX: u(new THREE.Vector3()), uRayY: u(new THREE.Vector3()), uRayZ: u(new THREE.Vector3()),
       uRes: u(new THREE.Vector2()), uDepthRange: u(new THREE.Vector2()), uPxPerUnit: u(1), uCamDist: u(1),
-      uLightMat: u(lightMatrix()), uLightMap: u(null), uVol: u(this.volTex), uGuide: u(0), uStudio: u(new THREE.Vector2(1, 0)),
+      uLightMat: u(lightMatrix()), uLightMap: u(null), uVol: u(this.volTex), uGuide: u(0), uWall: u(1), uStudio: u(new THREE.Vector2(1, 0)),
       uDentA: u(this.dents.a), uDentB: u(this.dents.b), uDentN: u(0),
     }
     const make = (vert: string, frag: string, extra: Record<string, THREE.IUniform> = {}, opt: THREE.ShaderMaterialParameters = {}) =>
@@ -604,12 +606,14 @@ export class JellyRenderer {
     m.uniformsNeedUpdate = true
   }
 
-  setGuide(cells: readonly GuideCell[], heights: readonly { x: number; z: number; y: number; h: number; a: number }[], angle: number, marks: readonly GuideMark[] = []): void {
+  /** hint は、マウスで狙っているだけの列の、控えめな予告 */
+  setGuide(cells: readonly GuideCell[], heights: readonly { x: number; z: number; y: number; h: number; a: number }[], angle: number, marks: readonly GuideMark[] = [], hint: readonly GuideCell[] = []): void {
     const P = this.guideGeo.getAttribute('iPos') as THREE.InstancedBufferAttribute
     const E = this.guideGeo.getAttribute('iEdge') as THREE.InstancedBufferAttribute
     const I = this.guideGeo.getAttribute('iInfo') as THREE.InstancedBufferAttribute
     let n = 0
     for (const h of heights) { P.setXYZ(n, h.x, h.y + 0.03, h.z); E.setXYZW(n, 0, 0, 0, 0); I.setXYZW(n, 1, h.h, h.a, angle); n++ }
+    for (const c of hint) { P.setXYZ(n, c.pos[0], c.pos[1] + 0.033, c.pos[2]); E.setXYZW(n, ...c.edges); I.setXYZW(n, 0, 1, 1, 0); n++ }
     for (const c of cells) { P.setXYZ(n, c.pos[0], c.pos[1] + 0.035, c.pos[2]); E.setXYZW(n, ...c.edges); I.setXYZW(n, 0, 0, 1, 0); n++ }
     for (const m of marks) { P.setXYZ(n, ...m.pos); E.setXYZW(n, ...m.edges); I.setXYZW(n, m.kind, m.size[0], m.size[1], 0); n++ }
     this.guideGeo.instanceCount = n
@@ -758,6 +762,7 @@ export class JellyRenderer {
     common.uPxPerUnit!.value = (this.ih * pr[5]!) / 2 / rig.dist
     common.uCamDist!.value = rig.dist
     common.uGuide!.value = this.guide
+    common.uWall!.value = this.wall
     const studio = ((rig.base - CAMERA.azimuth) * Math.PI) / 180
     ;(common.uStudio!.value as THREE.Vector2).set(Math.cos(studio), Math.sin(studio))
     mat.guide.uniforms.uShow!.value = this.guide
@@ -777,7 +782,7 @@ export class JellyRenderer {
     mat.copy.uniforms.uSrc!.value = B.texture
     this.pass(mat.copy, A)
     mat.glass.uniforms.uFrontSide!.value = 0; mat.glass.uniforms.uFront!.value = this.back[this.quality.layers - 1]!.texture; mat.glass.uniforms.uBehind!.value = B.texture
-    gl.render(this.caseScene, cam)
+    if (this.wall > 0) gl.render(this.caseScene, cam)
     // 3. 手前から順に、塊の表と裏を画素ごとに取り出す
     const n = this.quality.layers
     for (let k = 0; k < n; k++) {
@@ -812,7 +817,7 @@ export class JellyRenderer {
     mat.copy.uniforms.uSrc!.value = src.texture
     this.pass(mat.copy, dst)
     mat.glass.uniforms.uFrontSide!.value = 1; mat.glass.uniforms.uFront!.value = this.front[0]!.texture; mat.glass.uniforms.uBehind!.value = src.texture
-    gl.render(this.caseScene, cam)
+    if (this.wall > 0) gl.render(this.caseScene, cam)
     // 6. 色を画面に合わせる
     mat.tone.uniforms.uSrc!.value = dst.texture
     this.pass(mat.tone, this.rtTone)

@@ -5,7 +5,7 @@ import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
 import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
 import { landingsAhead, meltAhead, sounding } from './ahead'
-import { Grip, type Point } from './grip'
+import { Grip, reach, type Point } from './grip'
 import { ICONS } from './icons'
 import { Stage, guideCells, guideMarks, occluders } from './stage'
 import { load, save } from './store'
@@ -16,7 +16,14 @@ type Screen = 'start' | 'game' | 'toy'
 /** ボタンの地色。どれも濃い文字が読める明るさにそろえる */
 const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80']
 
-const HIGH = '高すぎて、ここには置けません', FAR = 'この向きでは、そこに届きません', HINT = '箱の中をなぞって動かし、「落とす」で離す'
+const HIGH = '高すぎて、ここには置けません', FAR = 'この向きでは、そこに届きません'
+// 初めての案内。いま使っている手に合わせる
+const HINTS = { mouse: 'クリックで移動・ダブルクリックで落とす', touch: 'タップで移動・ダブルタップで落とす' }
+const HOW = {
+  mouse: '箱の中をクリックかドラッグで動かし、同じ所をダブルクリックで落とします。\n箱の外をドラッグすると、見る向きが変わります。',
+  touch: '箱の中をタップかスワイプで動かし、同じ所をダブルタップで落とします。\n箱の外をスワイプすると、見る向きが変わります。',
+}
+const digits = (n: number): string => n.toLocaleString('ja-JP')
 
 /**
  * 遊んでいる最中に押すボタン。払った直後や、もう一方の指が画面に残っているときは click が届かないので、
@@ -37,6 +44,9 @@ function press(el: HTMLElement, act: () => void, mark: () => number = () => 0, f
   })
   el.addEventListener('click', () => { if (performance.now() - done > 500) act() })
 }
+
+/** 加点の内訳。れんさと同時消しの両方なら、両方を書く */
+const gainText = (layers: number, chain: number): string => [...(chain > 1 ? [`${chain}れんさ`] : []), ...(layers > 1 || chain === 1 ? [layers > 1 ? `${layers}面同時` : '1面'] : [])].join('・')
 
 export class App {
   readonly canvas = $<HTMLCanvasElement>('view')
@@ -65,6 +75,17 @@ export class App {
   private slowFrames = 0
   private seenFrames = 0
   private sayTimer = 0
+  private gainTimer = 0
+  private peekTimer = 0
+  /** 局と一時停止の区切り。またいで押し続けた指を見分ける */
+  private session = 0
+  /** 記録に残す局か。検証場と、シードを決めて始めた局は残さない */
+  private ranked = false
+  /** この局を始めたときの自己ベスト */
+  private bestBefore = 0
+  private hand: 'mouse' | 'touch' = matchMedia('(pointer: coarse)').matches ? 'touch' : 'mouse'
+  /** マウスで狙っている列に動かしたときの、基準セルの位置 */
+  private hover: { x: number; z: number } | null = null
   private skipOver = false
   /** 基準シーンの状態が変わった知らせ。検証場(?lab)だけが使う */
   onToy: (() => void) | null = null
@@ -77,6 +98,7 @@ export class App {
     this.audio.muted = this.saved.muted
     const coarse = matchMedia('(pointer: coarse)').matches
     this.applyQuality(this.saved.quality === 'auto' ? (coarse ? 'medium' : 'high') : (this.saved.quality as QualityName))
+    this.view.wall = this.saved.wallOpacity / 100
     this.view.rig.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     this.bind()
     this.show('start')
@@ -119,6 +141,8 @@ export class App {
     this.pressTop()
     if (s === 'game') { rig.base = CAMERA.azimuth; rig.frameTop = 7.3; rig.frameHalf = 2.3; rig.frameLow = -0.45; rig.frameX = rig.frameZ = 2 }
     else { this.toy.setup(s === 'start' ? 'normal' : this.toy.kind); this.frameToy(); this.tint(0) }
+    $('now').hidden = $('rule').hidden = $('how').hidden = s !== 'game'
+    this.unpeek()
     this.onToy?.()
     this.layout()
   }
@@ -153,13 +177,18 @@ export class App {
     this.bars()
   }
 
-  startGame(seed = (Math.random() * 2 ** 32) >>> 0): void {
+  /** シードを渡すと、同じ並びを繰り返せる練習として始め、記録には残さない */
+  startGame(seed?: number): void {
     this.stage.reset()
-    this.game = new Game(seed)
+    this.ranked = seed === undefined && !this.lab
+    this.bestBefore = this.saved.bestScore
+    this.session++
+    this.game = new Game(seed ?? (Math.random() * 2 ** 32) >>> 0)
     this.game.autoDropSec = this.saved.auto
     this.show('game')
-    if (!this.saved.hinted) this.say(HINT, Infinity)
-    $('cleared').textContent = '0'; $('chain').textContent = '0'
+    if (!this.saved.guided) this.say(HINTS[this.hand], Infinity)
+    for (const id of ['score', 'cleared', 'chain']) { $(id).textContent = '0'; $(id).classList.remove('bump') }
+    clearTimeout(this.gainTimer); $('gain').classList.remove('on')
   }
 
   layout(): void {
@@ -176,7 +205,7 @@ export class App {
       else pad.bottom = $('start').querySelector('h1')!.getBoundingClientRect().top > 0 ? h - $('start').querySelector('h1')!.getBoundingClientRect().top : 0
     } else {
       pad.bottom = bar ? h - bar.getBoundingClientRect().top + 4 : 0
-      pad.top = wide ? 6 : 56
+      pad.top = wide ? 6 : 68
     }
   }
 
@@ -190,15 +219,22 @@ export class App {
   }
   /** 出しっぱなしの案内を、まだその文なら引っ込める */
   private unsay(text: string): void { const e = $('say'); if (e.textContent === text) e.classList.remove('on') }
+  /** 出ている案内だけを、別の文に差し替える */
+  private unsayTo(from: string, to: string): void { const e = $('say'); if (e.textContent === from && e.classList.contains('on')) e.textContent = to }
 
   setPaused(on: boolean): void {
     if (this.screen !== 'game' && this.screen !== 'toy') return
     if (this.over || this.paused === on) return
     this.paused = on
+    this.session++
+    this.unpeek()
     this.grip.cancel()
     $('paused').classList.toggle('open', on)
-    if (on) { this.audio.pause(); $('resume').focus({ preventScroll: true }) }
-    else this.audio.resume()
+    if (on) {
+      $('nscore').textContent = digits(this.game.score); $('nbest').textContent = digits(Math.max(this.saved.bestScore, this.ranked ? this.game.score : 0))
+      $('how').textContent = HOW[this.hand]
+      this.audio.pause(); $('resume').focus({ preventScroll: true })
+    } else this.audio.resume()
   }
 
   // ---- 入力 ----
@@ -212,6 +248,9 @@ export class App {
     // タッチでは、指を離すまで音声の開始を許さないブラウザがある
     addEventListener('pointerup', wake, { capture: true })
     addEventListener('keydown', wake, { capture: true })
+    // 盤面の外を押したり、キーやほかのボタンを挟んだりしたら、二度押しの一度目は忘れる
+    addEventListener('pointerdown', e => { this.useHand(e.pointerType === 'mouse' ? 'mouse' : 'touch'); if (e.target !== this.canvas || e.button !== 0) this.grip.abandon() }, { capture: true })
+    addEventListener('keydown', () => this.grip.abandon(), { capture: true })
 
     $('play').onclick = () => this.startGame()
     $('pause').onclick = () => this.setPaused(true)
@@ -224,6 +263,7 @@ export class App {
     const vol = $<HTMLInputElement>('volume'), auto = $<HTMLSelectElement>('auto'), qual = $<HTMLSelectElement>('quality')
     vol.value = String(Math.round(this.saved.volume * 100)); auto.value = String(this.saved.auto); qual.value = this.saved.quality
     vol.oninput = () => { this.saved.volume = +vol.value / 100; this.audio.setVolume(this.saved.volume); save(this.saved) }
+    this.wallSlider()
     auto.onchange = () => { this.saved.auto = +auto.value; this.game.autoDropSec = this.saved.auto; save(this.saved) }
     qual.onchange = () => {
       this.saved.quality = qual.value; save(this.saved)
@@ -233,7 +273,8 @@ export class App {
     for (const b of document.querySelectorAll<HTMLElement>('#dock [data-do]')) {
       const what = b.dataset.do!, view = ['left', 'right', 'top'].includes(what), sure = what === 'drop' || what === 'gentle'
       // 前のピースを離した指が残っていても、次のピースには効かせない。落とすのは、押したときに見えていた一つだけ
-      press(b, () => this.act(what), () => this.game.piece?.id ?? 0, (at, now) => view || (at ? at === now : !sure))
+      // 番号は局ごとに1から振り直すので、局と一時停止の区切りも合わせて見分ける
+      press(b, () => this.act(what), () => (this.game.piece ? this.session * 1e6 + this.game.piece.id : 0), (at, now) => view || (at ? at === now : !sure))
     }
     addEventListener('keydown', e => this.key(e, true))
     addEventListener('keyup', e => this.key(e, false))
@@ -243,7 +284,34 @@ export class App {
     addEventListener('focus', () => this.back())
   }
 
+  private useHand(h: 'mouse' | 'touch'): void {
+    if (this.hand === h) return
+    this.unsayTo(HINTS[this.hand], HINTS[h])
+    this.hand = h
+  }
+
+  /** 箱の壁の濃さ。動かしている間は設定をたたみ、後ろの箱で見比べられるようにする */
+  private wallSlider(): void {
+    const wall = $<HTMLInputElement>('wall')
+    let held = false
+    const show = (): void => {
+      const v = this.saved.wallOpacity, text = v === 0 ? '0　非表示' : v === 100 ? '100　標準' : String(v)
+      $('wallnow').textContent = text; wall.setAttribute('aria-valuetext', text.replace('　', ' '))
+      this.view.wall = v / 100
+    }
+    const peek = (ms: number): void => {
+      $('paused').classList.add('peek'); clearTimeout(this.peekTimer)
+      if (ms) this.peekTimer = window.setTimeout(() => this.unpeek(), ms)
+    }
+    wall.value = String(this.saved.wallOpacity); show()
+    wall.addEventListener('pointerdown', () => { held = true; peek(0) })
+    for (const t of ['pointerup', 'pointercancel', 'blur'] as const) wall.addEventListener(t, () => { if (held) { held = false; peek(700) } })
+    wall.oninput = () => { this.saved.wallOpacity = +wall.value; show(); save(this.saved); peek(held ? 0 : 1400) }
+  }
+  private unpeek(): void { clearTimeout(this.peekTimer); $('paused').classList.remove('peek') }
+
   private away(): void {
+    this.session++
     this.grip.cancel()
     this.game.setLow(false)
     if (this.lab) return
@@ -348,6 +416,7 @@ export class App {
       slide: a => { app.view.rig.drag = a },
       turn: s => { app.view.rig.turn += s },
       far: () => app.say(FAR, 1800),
+      drop: () => app.act('drop'),
       tap: () => { if (app.screen === 'toy') app.toyPress() },
     })
   }
@@ -358,25 +427,37 @@ export class App {
     c.addEventListener('pointerdown', e => {
       if (e.button !== 0 || this.paused || this.over || this.screen === 'start') return
       if (grip.down(at(e))) { c.setPointerCapture(e.pointerId); this.cursor() }
+      // ほかの指が先に触れている
+      if (!e.isPrimary) grip.abandon()
     })
     c.addEventListener('pointermove', e => {
       this.mouse = e.pointerType === 'mouse' ? [e.clientX, e.clientY] : null
+      if (e.pointerType === 'mouse' && e.buttons & ~1) grip.abandon()
       if (grip.mode) grip.move(at(e)); else this.cursor()
     })
     c.addEventListener('pointerup', e => { grip.up(at(e)); this.cursor() })
     for (const t of ['pointercancel', 'lostpointercapture'] as const) c.addEventListener(t, e => { grip.cancel(e.pointerId); this.cursor() })
-    c.addEventListener('pointerleave', () => { this.mouse = null })
+    c.addEventListener('pointerleave', () => { this.mouse = null; this.hover = null })
     c.addEventListener('contextmenu', e => e.preventDefault())
   }
 
-  /** つかめる所、つかんでいる間、箱を回せる所をカーソルで示す */
+  /** マウスを置いた列へ動かすと、どこへ着くか。押したときと同じ決め方で求める */
+  private aim(): { x: number; z: number } | null {
+    const p = this.game.piece
+    if (!this.mouse || !p || this.grip.mode || this.paused || this.over || this.screen !== 'game' || this.game.phase !== 'hold' || this.game.isReleasing) return null
+    const s = this.grip.look(this.view.sight(), ...this.mouse)
+    return s?.kind === 'column' ? reach(this.game.relCells(p), s.x, s.z, p) : null
+  }
+
+  /** つかめる所、押して狙える所、つかんでいる間、箱を回せる所をカーソルで示す */
   private cursor(): void {
     const { grip } = this
+    this.hover = this.aim()
     let s = ''
     if (grip.mode) s = grip.mode === 'piece' ? 'grabbing' : grip.mode === 'turn' ? 'ew-resize' : ''
     else if (this.mouse && !this.paused && !this.over && this.screen === 'game') {
-      const over = this.game.phase !== 'over' && grip.look(this.view.sight(), ...this.mouse)
-      s = !over ? 'ew-resize' : this.game.phase === 'hold' ? 'grab' : ''
+      const over = this.game.phase !== 'over' && grip.look(this.view.sight(), ...this.mouse), aim = this.hover
+      s = !over ? 'ew-resize' : this.game.phase !== 'hold' ? '' : over.kind === 'column' && aim ? 'pointer' : 'grab'
     }
     if (this.canvas.style.cursor !== s) this.canvas.style.cursor = s
   }
@@ -387,16 +468,29 @@ export class App {
     for (const e of list) {
       this.stage.handle(e, this.game)
       if (e.type === 'spawn') this.tint(e.piece.color)
+      else if (e.type === 'land') this.scored(e.score)
       else if (e.type === 'clear') {
         if (this.speed === 1) this.audio.dissolve(this.game.tickCount, e.wave.layers.length)
+        this.scored(e.score, gainText(e.wave.layers.length, e.chain), e.gain)
         this.bump('cleared', this.game.cleared); this.bump('chain', this.game.bestChain)
       } else if (e.type === 'over') this.finish()
     }
   }
+  /** 合計をすぐに書き換え、消したときは内訳をそばに短く出す。自己ベストは越えた時点で残す */
+  private scored(score: number, why = '', gain = 0): void {
+    this.bump('score', score)
+    if (this.ranked && score > this.saved.bestScore) { this.saved.bestScore = score; save(this.saved) }
+    if (!why) return
+    const e = $('gain'), [a, b] = e.children as unknown as [HTMLElement, HTMLElement]
+    a.textContent = why; b.textContent = `+${digits(gain)}`
+    e.classList.add('on')
+    clearTimeout(this.gainTimer)
+    this.gainTimer = window.setTimeout(() => e.classList.remove('on'), 2200)
+  }
   private bump(id: string, v: number): void {
-    const e = $(id)
-    if (e.textContent === String(v)) return
-    e.textContent = String(v)
+    const e = $(id), text = digits(v)
+    if (e.textContent === text) return
+    e.textContent = text
     e.classList.remove('bump'); void e.offsetWidth; e.classList.add('bump')
   }
 
@@ -404,10 +498,11 @@ export class App {
     const g = this.game, s = this.saved
     const first = s.bestCleared === 0 && s.bestChain === 0
     const best = g.cleared > s.bestCleared || g.bestChain > s.bestChain
-    $('rcleared').textContent = String(g.cleared); $('rchain').textContent = String(g.bestChain)
-    $('best').textContent = best && !first ? 'これまででいちばんです' : s.bestCleared ? `これまでの最高 ${s.bestCleared}面、${s.bestChain}れんさ` : ''
-    s.bestCleared = Math.max(s.bestCleared, g.cleared); s.bestChain = Math.max(s.bestChain, g.bestChain)
-    save(s)
+    $('rscore').textContent = digits(g.score); $('rbest').textContent = digits(Math.max(s.bestScore, this.ranked ? g.score : 0))
+    $('rcleared').textContent = digits(g.cleared); $('rchain').textContent = digits(g.bestChain)
+    $('topscore').textContent = !this.ranked || g.score <= this.bestBefore ? '' : this.bestBefore ? `スコアの自己ベストを更新しました(これまで ${digits(this.bestBefore)})` : 'はじめての自己ベストです'
+    $('best').textContent = this.ranked && best && !first ? '消した面かれんさも、これまででいちばんです' : s.bestCleared ? `面とれんさの最高は ${s.bestCleared}面、${s.bestChain}れんさ` : ''
+    if (this.ranked) { s.bestCleared = Math.max(s.bestCleared, g.cleared); s.bestChain = Math.max(s.bestChain, g.bestChain); save(s) }
     window.setTimeout(() => {
       if (this.game !== g || this.screen !== 'game' || this.skipOver) return
       this.over = true; $('over').classList.add('open'); $('again').focus({ preventScroll: true })
@@ -485,10 +580,11 @@ export class App {
     if (!p) { if (this.guideKey) { this.guideKey = ''; this.used(); this.unsay(HIGH); this.cursor(); for (const id of g.board.blobs.keys()) v.setFade(id, 1) } return }
     // 構えたピースが高くなる終盤だけ、枠を少し広げる
     rig.frameTop = Math.max(7.3, g.hoverY(p, false) + 2.0)
-    const seen = this.grip.touch && this.grip.mode === 'piece'
-    const key = `${p.id},${p.x},${p.z},${p.mat.join('')},${rig.turn},${rig.top}`, all = `${key},${seen}`
+    // 視点が回っている間も、マウスの下にある列を追う
+    if (this.mouse) this.cursor()
+    const seen = this.grip.touch && this.grip.mode === 'piece', hover = this.hover && (this.hover.x !== p.x || this.hover.z !== p.z) ? this.hover : null
+    const key = `${p.id},${p.x},${p.z},${p.mat.join('')},${rig.turn},${rig.top}`, all = `${key},${seen},${hover ? `${hover.x}/${hover.z}` : ''}`
     if (all === this.guideKey) return
-    if (this.guideKey && !this.guideKey.startsWith(key)) this.used()
     this.guideKey = all
     this.cursor()
     const t = g.target(p)
@@ -501,7 +597,7 @@ export class App {
     const under = new Set(cells.map(q => `${q[0]},${q[2]}`))
     const nums = h.flatMap((row, z) => row.map((y, x) => ({ x, z, y, h: y, a: under.has(`${x},${z}`) || y === 0 ? 0 : rig.top ? 0.7 : 0.34 }))).filter(n => n.a > 0)
     v.setGuide(guideCells(cells), nums, rig.top ? rig.aimAzimuth - (CAMERA.azimuth * Math.PI) / 180 : rig.aimAzimuth,
-      seen ? guideMarks(cells, rig.aimAzimuth, rig.top) : [])
+      seen ? guideMarks(cells, rig.aimAzimuth, rig.top) : [], hover ? guideCells(g.target({ ...p, ...hover })?.cells ?? []) : [])
     if (t) this.unsay(HIGH); else this.say(HIGH, Infinity)
     const block = t ? occluders(g, t.cells, rig.aimAzimuth, rig.top ? 1.5 : (CAMERA.elevation * Math.PI) / 180) : new Set<number>()
     for (const id of g.board.blobs.keys()) v.setFade(id, block.has(id) ? 0.26 : 1)
@@ -509,10 +605,10 @@ export class App {
     $('dock').classList.toggle('bad', !t)
   }
 
-  /** 初めての案内は、何か一つ動かしたら役目を終える */
+  /** 初めての案内は、ひとつ落としたら役目を終える。動かしただけでは、まだ落とし方が伝わっていない */
   private used(): void {
-    this.unsay(HINT)
-    if (!this.saved.hinted) { this.saved.hinted = true; save(this.saved) }
+    this.unsay(HINTS.mouse); this.unsay(HINTS.touch)
+    if (!this.saved.guided) { this.saved.hinted = this.saved.guided = true; save(this.saved) }
   }
 
   get qualityLabel(): string { return `${this.view.qualityName} ${this.view.size} ×${this.view.resScale.toFixed(2)} 層${QUALITY[this.view.qualityName].layers}` }

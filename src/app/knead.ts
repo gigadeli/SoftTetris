@@ -63,7 +63,7 @@ export class Knead {
     if (!this.canMelt) return
     this.melting = true
     ;(this.game as unknown as { enter(p: string, n: number): void }).enter('impact', RULES.impactWait)
-    this.app.stage.handle({ type: 'land', blob: [...this.game.board.blobs.values()].at(-1)! }, this.game)
+    this.app.stage.handle({ type: 'land', blob: [...this.game.board.blobs.values()].at(-1)!, gain: 0, score: 0 }, this.game)
   }
 
   /** 120 Hzで呼ぶ */

@@ -1,4 +1,4 @@
-import { RULES } from '../tuning'
+import { RULES, SCORE } from '../tuning'
 import { Board, canFit, landing, placements, type Blob, type ClearWave } from './board'
 import { carry, clearance, heldAt, matToQuat, settled, type Goal, type Held } from './carry'
 import { Bag, Rng } from './rng'
@@ -30,14 +30,18 @@ export type GameEvent =
   | { type: 'spawn'; piece: Piece }
   | { type: 'pose'; piece: Piece }
   | { type: 'release'; plan: DropPlan; piece: Piece; pivotY: number }
-  | { type: 'land'; blob: Blob }
-  | { type: 'clear'; wave: ClearWave; chain: number; total: number }
+  /** gain はこの出来事で入った点、score は入った後の合計 */
+  | { type: 'land'; blob: Blob; gain: number; score: number }
+  /** total は消した面数の合計 */
+  | { type: 'clear'; wave: ClearWave; chain: number; total: number; gain: number; score: number }
   | { type: 'refall'; wave: ClearWave }
-  | { type: 'over'; cleared: number; bestChain: number }
+  | { type: 'over'; cleared: number; bestChain: number; score: number }
 
 const COLORS = 6
 export const fallTicks = (distance: number): number =>
   Math.ceil(Math.sqrt((2 * Math.max(0, distance)) / RULES.gravity) * RULES.tickHz - 1e-9)
+/** layers 面を同時に消した波の点。chain はその手の何波目か */
+export const waveScore = (layers: number, chain: number): number => SCORE.layer * layers ** 2 * chain
 
 /** 60 Hzで進む、描画も音も知らない盤面の手順。 */
 export class Game {
@@ -45,9 +49,12 @@ export class Game {
   piece: Piece | null = null
   phase: Phase = 'supply'
   tickCount = 0
+  score = 0
   cleared = 0
   bestChain = 0
   drops = 0
+  /** ピースを動かしたか回した回数。狙いが変わっていないかを、操作の側が見分ける */
+  moves = 0
   /** 自動落下までの秒数。0なら手動のみ */
   autoDropSec = 0
   private chain = 0
@@ -106,6 +113,7 @@ export class Game {
     const n = this.clampInside({ ...p, x: p.x + dx, z: p.z + dz })
     if (n.x === p.x && n.z === p.z) return false
     p.x = n.x; p.z = n.z
+    this.moves++
     this.events.push({ type: 'pose', piece: { ...p } })
     return true
   }
@@ -120,6 +128,7 @@ export class Game {
     if (this.phase !== 'hold' || !p || this.waiting) return false
     const n = this.clampInside({ ...p, mat: mulMat(quarterTurn(axis, dir), p.mat) })
     p.mat = n.mat; p.x = n.x; p.z = n.z
+    this.moves++
     this.events.push({ type: 'pose', piece: { ...p } })
     return true
   }
@@ -189,7 +198,7 @@ export class Game {
         const blob = this.board.add(this.plan!.cells, this.piece!.color, this.plan!.id)
         this.piece = null
         this.plan = null
-        this.events.push({ type: 'land', blob })
+        this.events.push({ type: 'land', blob, gain: SCORE.place, score: (this.score += SCORE.place) })
         this.enter('impact', RULES.impactWait)
         return
       }
@@ -200,7 +209,8 @@ export class Game {
         this.chain++
         this.cleared += this.wave.layers.length
         this.bestChain = Math.max(this.bestChain, this.chain)
-        this.events.push({ type: 'clear', wave: this.wave, chain: this.chain, total: this.cleared })
+        const gain = waveScore(this.wave.layers.length, this.chain)
+        this.events.push({ type: 'clear', wave: this.wave, chain: this.chain, total: this.cleared, gain, score: (this.score += gain) })
         this.enter('squeeze', RULES.squeezeTicks)
         return
       }
@@ -240,7 +250,7 @@ export class Game {
     const shape = this.bag.next()
     if (!canFit(this.board.heights(), SHAPES[shape])) {
       this.phase = 'over'
-      this.events.push({ type: 'over', cleared: this.cleared, bestChain: this.bestChain })
+      this.events.push({ type: 'over', cleared: this.cleared, bestChain: this.bestChain, score: this.score })
       return
     }
     this.hold(shape, this.pickColor())
@@ -297,6 +307,6 @@ export class Game {
   snapshot(): string {
     const blobs = [...this.board.blobs.values()].map(b => ({ c: b.color, k: [...b.cells].sort(compareCells) }))
     blobs.sort((a, b) => compareCells(a.k[0]!, b.k[0]!))
-    return JSON.stringify({ blobs, cleared: this.cleared, best: this.bestChain, tick: this.tickCount, phase: this.phase })
+    return JSON.stringify({ blobs, score: this.score, cleared: this.cleared, best: this.bestChain, tick: this.tickCount, phase: this.phase })
   }
 }

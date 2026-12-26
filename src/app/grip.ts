@@ -63,15 +63,20 @@ export type GripHost = {
   turn(step: 1 | -1): void
   /** この向きでは届かない列が選ばれた */
   far(): void
+  /** 同じ狙いを続けて二度押した。通常の「落とす」と同じ所へ渡す */
+  drop(): void
   /** ピースにも箱にも触れない、短い一押し */
   tap?(): void
 }
 export type Point = { id: number; x: number; y: number; touch: boolean; time: number }
+/** 一度目の一押しが決めた狙い。二度目が同じ狙いなら落とす。moves は、そのあとにピースが動いていないかを見分ける */
+type First = { game: Game; piece: number; moves: number; on: 'piece' | 'column'; touch: boolean; x: number; y: number; time: number }
 
 /**
  * 画面を押している一本の指、またはマウスの左ボタン。
  * 何を動かすかは押した瞬間に決め、離すまで変えない。箱の中ならピース、外なら視点。
  * 動かした量だけを盤面へ写すので、どこから引いても最初に飛ばない。離しても落とさない。
+ * 同じ狙いの短い一押しが二度続いたときだけ落とす。一度の押下を追うこと(mode)と、二度をつなぐこと(first)は分けてある。
  */
 export class Grip {
   mode: 'piece' | 'turn' | 'idle' | null = null
@@ -85,6 +90,9 @@ export class Grip {
   /** 押し始めの基準セルの位置と、最後に自分で動かした先 */
   private base: [number, number] = [0, 0]
   private last: [number, number] = [0, 0]
+  private first: First | null = null
+  /** ほかの指やボタンが重なった押下。位置は動かせても、二度押しには数えない */
+  private mixed = false
   constructor(private host: GripHost) {}
 
   /** いま動かせるピース。離す予約が入ったあとは触らせない */
@@ -98,12 +106,13 @@ export class Grip {
   }
 
   down(e: Point): boolean {
-    if (this.mode) return false
-    this.id = e.id; this.from = e; this.touch = e.touch; this.moved = false
+    if (this.mode) { this.abandon(); return false }
+    this.id = e.id; this.from = e; this.touch = e.touch; this.moved = this.mixed = false
     this.eye = this.host.eye()
     this.spot = this.host.playing ? this.look(this.eye, e.x, e.y) : null
     const p = this.free
     this.mode = !this.spot ? 'turn' : p ? 'piece' : 'idle'
+    if (this.mode !== 'piece') this.first = null
     if (p) { this.pieceId = p.id; this.base = [p.x, p.z]; this.last = [p.x, p.z] }
     return true
   }
@@ -112,6 +121,7 @@ export class Grip {
     if (!this.mode || e.id !== this.id) return
     if (Math.hypot(e.x - this.from.x, e.y - this.from.y) > (this.touch ? POINTER.slackTouch : POINTER.slackMouse)) this.moved = true
     if (!this.moved) return
+    this.first = null
     if (this.mode === 'turn') { this.host.slide(-Math.max(-1, Math.min(1, (e.x - this.from.x) / POINTER.turnSpan)) * POINTER.turnMax); return }
     if (this.mode !== 'piece') return
     const p = this.free
@@ -129,24 +139,64 @@ export class Grip {
 
   up(e: Point): void {
     if (!this.mode || e.id !== this.id) return
-    const { mode, spot, moved, from } = this, p = this.free, quick = !moved && e.time - from.time < POINTER.tapMs
-    this.cancel()
+    // 途中の動きが届かないまま離れることもある。最後の位置まで動かしてから決める
+    this.move(e)
+    const { mode, moved, from, first, mixed } = this, { game } = this.host, p = this.free, quick = !moved && e.time - from.time < POINTER.tapMs
+    this.end()
+    this.first = null
     if (mode === 'turn') {
       const dx = e.x - from.x
       if (Math.abs(dx) > POINTER.turnMin) this.host.turn(dx > 0 ? -1 : 1)
       else if (quick) this.host.tap?.()
-    } else if (mode === 'piece' && quick && p && p.id === this.pieceId && spot!.kind !== 'piece') {
-      const to = reach(this.host.game.relCells(p), spot!.x, spot!.z, p)
-      if (to) this.host.game.moveTo(to.x, to.z)
-      else this.host.far()
+      return
     }
+    if (mode !== 'piece' || !quick || !p || p.id !== this.pieceId) return
+    let spot = this.spot!
+    if (first && !mixed && this.follows(first, e)) {
+      const rel = game.relCells(p), ray = this.eye(from.x, from.y), heights = game.board.heights()
+      if (first.on === 'column') {
+        // 一度目で来たピースが列を隠していても、その奥の列どうしで比べる
+        const back = probe(ray, heights), to = back?.kind === 'column' ? reach(rel, back.x, back.z, p) : null
+        if (to && to.x === p.x && to.z === p.z) { this.host.drop(); return }
+        spot = back ?? spot
+      } else {
+        // 揺れや移動の途中でずれて見えていても、落ち着く先のピースに当たっていればよい
+        const y = game.hoverY(p)
+        if (spot.kind === 'piece' || probe(ray, heights, rel.map(c => [c[0] + p.x, c[1] + y, c[2] + p.z] as const))?.kind === 'piece') { this.host.drop(); return }
+      }
+    }
+    if (spot.kind !== 'piece') {
+      const to = reach(game.relCells(p), spot.x, spot.z, p)
+      if (!to) { this.host.far(); return }
+      game.moveTo(to.x, to.z)
+    }
+    // 奥の壁を押したときも列へは寄せるが、どこを狙ったかがはっきりしないので、落とす一度目にはしない
+    if (!mixed && spot.kind !== 'wall') this.first = { game, piece: p.id, moves: game.moves, on: spot.kind, touch: e.touch, x: e.x, y: e.y, time: e.time }
   }
 
-  /** 動かしかけの状態と、仮に回した角度を捨てる。ピースは今の列に残す */
-  cancel(id = this.id): void {
-    if (!this.mode || id !== this.id) return
+  /** 一度目から間を置かず、近い所を、同じ手で、ピースをそのままにして押したか */
+  private follows(f: First, e: Point): boolean {
+    const g = this.host.game, [ms, px] = e.touch ? [POINTER.twiceTouch, POINTER.nearTouch] : [POINTER.twiceMouse, POINTER.nearMouse]
+    return f.game === g && f.piece === g.piece?.id && f.moves === g.moves && f.touch === e.touch && e.time - f.time <= ms && Math.hypot(e.x - f.x, e.y - f.y) <= px
+  }
+
+  /** 二度押しの一度目を忘れる。いまの押下も、続きには数えない */
+  abandon(): void { this.first = null; this.mixed = true }
+
+  /** 押下だけを終える。仮に回した角度は戻し、ピースは今の列に残す */
+  private end(): void {
     if (this.mode === 'turn') this.host.slide(0)
     this.mode = null
+  }
+
+  /**
+   * 操作をやめる。二度押しの一度目も忘れる。
+   * 指の番号を渡すと、その指がいま押している最中のときだけやめる。離した直後に届く、つかみの終わりの知らせでは何も捨てない
+   */
+  cancel(id?: number): void {
+    if (id !== undefined && (!this.mode || id !== this.id)) return
+    this.abandon()
+    this.end()
   }
 }
 

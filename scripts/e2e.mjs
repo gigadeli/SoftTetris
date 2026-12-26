@@ -194,9 +194,10 @@ async function mouse() {
   ok('案内は操作の後に消え、次からは出ない', await p.evaluate(() => window.toron.saved.hinted === true && !document.getElementById('say').classList.contains('on')))
   // カーソル
   const cur = () => p.evaluate(() => document.getElementById('view').style.cursor), c = await spot(p, 1.5, 3, 0)
+  const top = await screenOf(p).then(([x, y]) => [(x + 1) / 2 * 1000, (y + 1) / 2 * 720]); await p.mouse.move(...top); await p.waitForTimeout(60); const body = await cur()
   await p.mouse.move(...c); await p.waitForTimeout(60); const over = await cur(); await p.mouse.down(); await p.waitForTimeout(40); const held = await cur(); await p.mouse.up()
   await p.mouse.move(60, 560); await p.waitForTimeout(60)
-  ok('つかめる所、つかんでいる間、回せる所をカーソルで示す', over === 'grab' && held === 'grabbing' && await cur() === 'ew-resize', [over, held, await cur()].join())
+  ok('つかめる所、つかんでいる間、回せる所をカーソルで示す', body === 'grab' && over === 'pointer' && held === 'grabbing' && await cur() === 'ew-resize', [body, over, held, await cur()].join())
   // 画面の外へ引いて離しても落ちない。止めると、つかみかけは解ける
   const n = await p.evaluate(() => window.toron.game.drops)
   await p.mouse.move(...c); await p.mouse.down(); await p.mouse.move(-40, -30, { steps: 4 }); await p.mouse.up(); await p.waitForTimeout(80)
@@ -246,6 +247,173 @@ async function touch() {
   ok('画面を回すと、触れかけの状態が解け、横でも全部のボタンが収まる', await p.evaluate(() => window.toron.grip.mode === null) && await fits())
   await send('touchEnd', [])
   if (process.argv[2]) await p.screenshot({ path: process.argv[2] + 'touch.png' })
+}
+
+/** 同じ所を二度押して落とす。mouse は左ボタン、ほかは端末の触れ方を模した入力で、実機ではない */
+async function twice(name, opt, seed = 4) {
+  const p = await open(opt), finger = !!opt.hasTouch, cdp = finger ? await p.context().newCDPSession(p) : null
+  await (finger ? p.tap('#play') : p.click('#play')); await hold(p); await still(p)
+  ok(`${name}: 手に合わせた案内が出る`, await p.evaluate(f => { const e = document.getElementById('say'); return e.classList.contains('on') && e.textContent.includes(f ? 'ダブルタップ' : 'ダブルクリック') }, finger))
+  const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+  const down = ([x, y]) => finger ? send('touchStart', [{ x, y }]) : p.mouse.move(x, y).then(() => p.mouse.down()), up = () => finger ? send('touchEnd', []) : p.mouse.up()
+  const move = ([x, y]) => finger ? send('touchMove', [{ x, y }]) : p.mouse.move(x, y), wait = ms => p.waitForTimeout(ms)
+  const tap = async (at, ms = 30) => { await down(at); await wait(ms); await up() }
+  // 押す間隔は通信の遅れに左右される。途中で間が空いた回は、判定に使わずやり直す
+  await p.evaluate(() => { window.ups = []; addEventListener('pointerup', e => window.ups.push(e.timeStamp), true) })
+  const gap = () => p.evaluate(() => { const u = window.ups; return u.at(-1) - u.at(-2) })
+  const fresh = (x = 1, z = 1, shape = 'bar') => p.evaluate(([x, z, s]) => { const t = window.toron; t.game.hold(s, 0, { x, z }); t.guides() }, [x, z, shape])
+  const now = () => p.evaluate(() => { const g = window.toron.game; return { drops: g.drops, busy: g.phase !== 'hold' || g.isReleasing, id: g.piece?.id } })
+  const start = async () => { await p.evaluate(s => window.toron.startGame(s), seed); await hold(p); await fresh(); await wait(120) }
+  const settled = () => p.waitForFunction(() => window.toron.game.board.blobs.size > 0, null, { timeout: 5000 })
+  const both = async (at, between = 60) => { for (let k = 0; k < 4; k++) { await start(); await tap(at); await wait(between); await tap(at); if (await gap() < 280) return } }
+
+  const wrong = []
+  for (const wall of [100, 0]) for (const top of [false, true]) for (let turn = 0; turn < 4; turn++) {
+    await p.evaluate(([w, t, k]) => { const v = window.toron.view; v.wall = w / 100; v.rig.top = t; v.rig.turn = k; v.rig.snap() }, [wall, top, turn]); await start(); await still(p)
+    const [x, z] = [[0, 0], [3, 3], [3, 0], [0, 3]][(turn + (wall ? 0 : 1)) % 4], at = await spot(p, x, z, 0)
+    await both(at); await settled()
+    const r = await p.evaluate(() => { const g = window.toron.game; return [g.drops, g.board.blobs.size, g.board.cells().map(c => c.join()).join(' '), g.score] })
+    if (r[0] !== 1 || r[1] !== 1 || !r[2].split(' ').includes(`${x},0,${z}`) || r[3] !== 10) wrong.push(`壁${wall} ${top ? '真上' : '斜め'}${turn} ${r}`)
+  }
+  ok(`${name}: 斜め4方向と真上、壁100と0のどれでも、二度押した列へ一手だけ落ちて10点`, !wrong.length, wrong.join(' / '))
+  await p.evaluate(() => { const v = window.toron.view; v.wall = 1; v.rig.top = false; v.rig.turn = 0; v.rig.snap() }); await start(); await still(p)
+  ok(`${name}: 一度落とすと案内は消え、覚えている`, await p.evaluate(() => window.toron.saved.guided && !document.getElementById('say').classList.contains('on')))
+
+  const c = await spot(p, 2, 2, 0), n = await spot(p, 0, 2, 0)
+  const quiet = async (what, f) => { await start(); const a = await now(); await f(); await wait(450); const b = await now(); ok(`${name}: ${what}では落ちない`, b.drops === a.drops && !b.busy, JSON.stringify([a, b])) }
+  await quiet('一度押しただけ', () => tap(c))
+  await quiet('間を空けた二度', async () => { await tap(c); await wait(420); await tap(c) })
+  await quiet('別の列への二度目', async () => { await tap(c); await wait(50); await tap(n) })
+  await quiet('二度目がドラッグ', async () => { await tap(c); await wait(50); await down(c); await move([c[0] + 30, c[1]]); await move(c); await up() })
+  await quiet('ドラッグの直後の一押し', async () => { await down(n); await move([(n[0] + c[0]) / 2, (n[1] + c[1]) / 2]); await move(c); await up(); await wait(40); await tap(c) })
+  await quiet('長押しの二度', async () => { await tap(c, 500); await wait(40); await tap(c, 500) })
+  await quiet('間に回す', async () => { await tap(c); await p.evaluate(() => window.toron.act('spin')); await tap(c) })
+  await quiet('間に視点を回す', async () => { await tap(c); await p.evaluate(() => window.toron.act('right')); await tap(c) })
+  await p.evaluate(() => { const v = window.toron.view; v.rig.turn = 0; v.rig.snap() }); await wait(100)
+  await quiet('間に止めて戻す', async () => { await tap(c); await p.evaluate(() => { window.toron.setPaused(true); window.toron.setPaused(false) }); await tap(c) })
+  await quiet('間に窓から離れる', async () => { await tap(c); await p.evaluate(() => dispatchEvent(new Event('blur'))); await tap(c) })
+  if (finger) {
+    await quiet('別の指を添えた二度', async () => {
+      const a = { x: c[0], y: c[1], id: 1 }, b = { x: n[0], y: n[1], id: 2 }
+      await tap(c); await send('touchStart', [a]); await send('touchStart', [a, b]); await send('touchEnd', [b]); await send('touchEnd', [])
+    })
+    await quiet('取り消された二度目', async () => { await tap(c); await down(c); await send('touchCancel', []) })
+  } else {
+    await quiet('右ボタンの二度', async () => { for (let k = 0; k < 2; k++) await p.mouse.click(...c, { button: 'right' }) })
+    await quiet('左と右を続けて', async () => { await p.mouse.click(...c); await p.mouse.click(...c, { button: 'right' }) })
+    // 狙っただけの列に出る予告が、押したときの着地と一致する
+    const same = []
+    for (const [x, z] of [[0, 0], [3, 1], [1, 3]]) { await start(); const at = await spot(p, x, z, 0); await p.mouse.move(...at); await wait(80); const h = await p.evaluate(() => { const t = window.toron, g = t.game; return t.hover && g.target({ ...g.piece, ...t.hover }).cells.join(' ') }); await p.mouse.click(...at); same.push(h && h === (await p.evaluate(() => window.toron.game.target().cells.join(' ')))) }
+    ok(`${name}: 狙うだけで出る予告が、押したときの着地と一致する`, same.every(Boolean), same.join())
+  }
+  // 三度押し、ボタンの併用、自動落下との重なり
+  const once = async (what, f) => { await start(); await f(); await settled(); await wait(60); const r = await now(); ok(`${name}: ${what}でも一手だけ`, r.drops === 1, JSON.stringify(r)) }
+  await once('三度押し', async () => { for (let k = 0; k < 3; k++) { await tap(c, 20); await wait(20) } })
+  await once('「落とす」との併用', async () => { await tap(c, 20); await wait(20); await tap(c, 20); await (finger ? p.tap('[data-do=drop]') : p.click('[data-do=drop]')) })
+  await once('自動で落ちる瞬間と重なって', async () => { await tap(c, 20); await p.evaluate(() => { const g = window.toron.game; g.autoDropSec = 0.02 }); await tap(c, 20) })
+  // 動いている途中で受け付けても、狙いの列に着く
+  await start(); await fresh(0, 0); const far = await spot(p, 3, 3, 0); await tap(far, 15); await tap(far, 15); await settled()
+  ok(`${name}: 端から端へ移る途中に二度押しても、狙った列へ落ちる`, await p.evaluate(() => window.toron.game.board.cells().some(c => c.join() === '3,0,3')))
+  // 前の局から押したままのボタンと指は、新しいピースへ届かない
+  for (const k of ['drop', 'gentle']) for (const [how, f] of [['やり直し', () => window.toron.startGame(4)], ['停止と再開', () => { window.toron.setPaused(true); window.toron.setPaused(false) }]]) {
+    await start(); const r = await p.locator(`[data-do=${k}]`).boundingBox()
+    await down([r.x + r.width / 2, r.y + r.height / 2]); await wait(40); await p.evaluate(f); await hold(p); await up(); await wait(200)
+    const s = await now(); ok(`${name}: 押したまま${how}した「${k === 'drop' ? '落とす' : 'そっと'}」は届かない`, s.drops === 0 && !s.busy, JSON.stringify(s))
+  }
+  await start(); await tap(c); await down(c); await p.evaluate(() => window.toron.startGame(4)); await hold(p); await fresh(); await up(); await tap(c); await wait(200)
+  ok(`${name}: 二度目を押したままやり直しても、新しいピースは落ちない`, (await now()).drops === 0)
+  ok(`${name}: 横にはみ出さず、ボタンが収まる`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#dock button,.tools button')].every(b => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && r.width >= 48 && r.height >= 48 })))
+  await p.context().close()
+}
+const twiceMouse = () => twice('PC', { viewport: { width: 1280, height: 720 } })
+const twicePhone = () => twice('スマホ縦', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+const twiceWide = () => twice('スマホ横', { viewport: { width: 740, height: 360 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+const twiceNarrow = () => twice('幅320', { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+
+/** 得点の表示と記録。盤面の点は tests/score.test.ts で確かめている */
+async function score() {
+  const p = await open({ viewport: { width: 1000, height: 720 } }), text = id => p.evaluate(id => document.getElementById(id).textContent, id)
+  const stored = () => p.evaluate(() => JSON.parse(localStorage.getItem('toron.v1') ?? '{}'))
+  const set = v => p.evaluate(v => { Object.assign(window.toron.saved, v); localStorage.setItem('toron.v1', JSON.stringify(window.toron.saved)) }, v)
+  const board = (layers, seed) => p.evaluate(async ([layers, seed]) => {
+    const t = window.toron, { ROTATIONS } = await import('/src/game/shapes.ts'); t.startGame(seed ?? undefined); const g = t.game
+    layers.forEach((L, y) => L.forEach((row, z) => { for (let x = 0; x < 4; x++) if (row[x] === '#') { const b = g.board.add([[x, y, z]], (x + z) % 6); t.stage.place(b.id, b.cells, b.color) } }))
+    find: for (const mat of ROTATIONS) { g.hold('bar', 0, { mat, x: 3, z: 3 }); const c = g.target()?.cells; if (c && c.every(v => v[0] === 3 && v[2] === 3)) break find }
+    window.log = []; const show = t.scored; t.scored = function (s, why = '', gain = 0) { show.call(this, s, why, gain); window.log.push([document.getElementById('score').textContent, why && document.getElementById('gain').innerText.replace(/\s+/g, ' ')]) }
+  }, [layers, seed])
+  const H = ['.###', '####', '####', '####'], O = ['####', '####', '####', '###.'], D = ['#...', '....', '....', '....']
+  for (const [name, layers, want, notes] of [['消去なし', [], 10, []], ['1面', [O], 110, ['1面 +100']], ['同時2面', [O, O], 410, ['2面同時 +400']], ['1面→1面', [H, O, D], 310, ['1面 +100', '2れんさ +200']], ['同時2面→1面', [H, O, O, D], 610, ['2面同時 +400', '2れんさ +200']]]) {
+    await board(layers); await p.keyboard.press('Space')
+    await p.waitForFunction(w => window.toron.game.score === w && window.toron.game.phase !== 'fall', want, { timeout: 9000 }).catch(() => {}); await hold(p)
+    const log = await p.evaluate(() => { delete window.toron.scored; return window.log })
+    ok(`${name}: 表示も${want}点で、加点の説明が順に替わる`, await text('score') === String(want) && JSON.stringify(log.map(q => q[1]).filter(Boolean)) === JSON.stringify(notes), JSON.stringify(log))
+  }
+  const sound = await p.evaluate(async () => {
+    const t = window.toron, a = t.audio, C = a.ctx, seen = [], n = () => [a.stats.length, a.melts.length, a.fines.length].join()
+    t.setPaused(true); await new Promise(r => setTimeout(r, 600))
+    const B = C.createBufferSource.bind(C), O = C.createOscillator.bind(C), was = n()
+    C.createBufferSource = () => { seen.push('b'); return B() }; C.createOscillator = () => { seen.push('o'); return O() }
+    t.scored(t.game.score, '2れんさ', 200); const wall = document.getElementById('wall'); for (const v of [40, 0, 100]) { wall.value = v; wall.dispatchEvent(new Event('input')) }
+    await new Promise(r => setTimeout(r, 200)); delete C.createBufferSource; delete C.createOscillator; const now = n(); t.setPaused(false)
+    return { ran: a.stats.length > 0, same: was === now, seen: seen.length }
+  })
+  // 自己ベストは越えた時点で残る。途中でやめても失わない
+  await set({ bestScore: 25 }); await board([], null)
+  for (const want of [25, 25, 30]) { const n = await p.evaluate(() => window.toron.game.drops); await p.keyboard.press('Space'); await p.waitForFunction(n => window.toron.game.score === (n + 1) * 10 % 1000 && window.toron.game.phase === 'hold', n, { timeout: 9000 }); if ((await stored()).bestScore !== want) ok('途中の保存', false, `${want} ${(await stored()).bestScore}`) }
+  await p.keyboard.press('Escape'); await p.waitForTimeout(200)
+  ok('越えた時点で保存され、一時停止の画面に今の点と自己ベストが出る', (await stored()).bestScore === 30 && await text('nscore') === '30' && await text('nbest') === '30' && await p.isVisible('#rule') && await p.isVisible('#how'))
+  const paused = await text('score'); await p.keyboard.press('Escape'); await p.waitForTimeout(300)
+  ok('止めて戻しても重ねて入らない', await text('score') === paused && await p.evaluate(() => window.toron.game.score) === 30)
+  await p.evaluate(() => window.toron.finish())
+  await p.waitForSelector('#over.open'); ok('越えて終わると、自己ベストの更新を伝える', (await text('topscore')).includes('これまで 25') && await text('rscore') === '30' && await text('rbest') === '30')
+  await p.click('#again'); await hold(p)
+  ok('やり直すと点と加点の表示が消える', await text('score') === '0' && await p.evaluate(() => !document.getElementById('gain').classList.contains('on') && window.toron.game.score === 0))
+  await p.evaluate(() => window.toron.finish()); await p.waitForSelector('#over.open'); ok('0点では更新と言わない', await text('topscore') === '')
+  await p.click('#again'); await hold(p); await p.evaluate(() => { window.toron.game.score = 20 }); await p.keyboard.press('Space'); await p.waitForFunction(() => window.toron.game.score === 30 && window.toron.game.phase === 'hold')
+  await p.evaluate(() => window.toron.finish()); await p.waitForSelector('#over.open'); ok('同点では更新と言わない', await text('topscore') === '' && (await stored()).bestScore === 30)
+  // 練習と検証場は記録に残さない
+  await p.evaluate(() => { window.toron.startGame(4); window.toron.game.score = 5000 }); await hold(p); await p.keyboard.press('Space'); await p.waitForFunction(() => window.toron.game.score === 5010); await p.evaluate(() => window.toron.finish()); await p.waitForTimeout(100)
+  ok('シードを決めた局は記録に残さない', (await stored()).bestScore === 30, JSON.stringify(await stored()))
+  // 大きな桁でも、消音や一時停止に重ならない
+  for (const [w, h] of [[1000, 720], [390, 844], [320, 568], [740, 360]]) {
+    await p.setViewportSize({ width: w, height: h }); await p.evaluate(() => { window.toron.startGame(4); window.toron.scored(1234560, '12れんさ・6面同時', 43200) }); await p.waitForTimeout(150)
+    ok(`幅${w}: 7桁でも、ほかの部品や箱の中心に重ならない`, await p.evaluate(() => { const r = q => document.querySelector(q).getBoundingClientRect(), a = [r('.points'), r('#gain'), r('.score dl')], t = r('.tools'); return a.every(b => b.right <= t.left + 1 || b.top >= t.bottom || b.bottom <= t.top) && a.every(b => b.right <= innerWidth && b.bottom < innerHeight * .35) }), await p.evaluate(() => JSON.stringify(['.points', '#gain', '.tools'].map(q => { const r = document.querySelector(q).getBoundingClientRect(); return [r.left | 0, r.right | 0, r.top | 0] }))))
+  }
+  ok('得点と壁の設定は、音を一つも作らない', sound.ran && sound.same && sound.seen === 0, JSON.stringify(sound))
+  await p.context().close()
+  // 以前の保存から始める。保存できない端末でも遊べる
+  const old = await open({ viewport: { width: 800, height: 600 } }); await old.evaluate(() => localStorage.setItem('toron.v1', '{"volume":0.3,"muted":true,"quality":"low","auto":0,"bestCleared":12,"bestChain":3,"hinted":true}')); await old.reload(); await old.waitForFunction(() => document.documentElement.dataset.ready)
+  ok('以前の保存の設定と記録を引き継ぐ', await old.evaluate(() => { const s = window.toron.saved; return s.volume === 0.3 && s.muted && s.quality === 'low' && s.bestCleared === 12 && s.bestScore === 0 && s.wallOpacity === 100 }))
+  await old.context().close()
+  const x = await browser.newContext({ viewport: { width: 800, height: 600 } }), q = await x.newPage(); q.on('pageerror', e => ok('保存不可でも例外なし', false, e.message))
+  await q.addInitScript(() => { Object.defineProperty(window, 'localStorage', { get() { throw new Error('使えない') } }) }); await q.goto('http://localhost:5178/'); await q.waitForFunction(() => document.documentElement.dataset.ready)
+  await q.click('#play'); await hold(q); await q.keyboard.press('Space'); await q.waitForFunction(() => window.toron.game.score === 10, null, { timeout: 9000 }); ok('保存できなくても遊べて、点が入る', await q.evaluate(() => window.toron.saved.bestScore === 10)); await x.close()
+}
+
+/** 箱の壁の濃さ */
+async function wall() {
+  const p = await open({ viewport: { width: 1000, height: 720 } })
+  const stored = () => p.evaluate(() => JSON.parse(localStorage.getItem('toron.v1') ?? '{}').wallOpacity)
+  await p.click('#play'); await hold(p); await p.evaluate(() => window.toron.audio.start()); await p.keyboard.press('Escape'); await p.waitForTimeout(300)
+  const at = () => p.evaluate(() => [document.getElementById('wallnow').textContent, window.toron.view.wall, document.getElementById('wall').getAttribute('aria-valuetext'), document.getElementById('paused').classList.contains('peek')])
+  const first = await at(), tick = await p.evaluate(() => window.toron.game.tickCount), r = await p.locator('#wall').boundingBox(), y = r.y + r.height / 2
+  ok('最初は 100 標準', first[0] === '100　標準' && first[1] === 1 && first[2] === '100 標準')
+  await p.mouse.move(r.x + r.width - 8, y); await p.mouse.down(); await p.mouse.move(r.x + r.width / 2, y, { steps: 4 }); await p.waitForTimeout(120)
+  const mid = await at(), same = await p.locator('#wall').boundingBox()
+  ok('動かしている間に描画へ出て、ほかの設定はたたまれ、つまみは動かない', mid[1] > .4 && mid[1] < .6 && mid[3] && !await p.isVisible('#resume') && same.x === r.x && same.y === r.y, JSON.stringify(mid))
+  await p.mouse.move(r.x - 20, y, { steps: 4 }); const low = await at(); await p.mouse.up(); await p.waitForTimeout(900)
+  ok('端まで引くと 0 非表示。離すと設定へ戻る', low[0] === '0　非表示' && low[1] === 0 && !(await at())[3] && await p.isVisible('#resume') && await stored() === 0, JSON.stringify(low))
+  ok('調整しても局は進まず、音も鳴らず、ピースも動かない', await p.evaluate(t => window.toron.game.tickCount === t && window.toron.audio.stats.length === 0 && window.toron.game.drops === 0, tick))
+  await p.focus('#wall'); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowRight'); const k = await at(); await p.keyboard.press('Home'); await p.waitForTimeout(1600)
+  ok('矢印キーでも1ずつ動く', k[0] === '2' && await stored() === 0 && !(await at())[3])
+  const lost = () => p.evaluate(() => { const v = window.toron.view, gl = v.gl, seen = []; const r = gl.render.bind(gl); gl.render = (s, c) => { if (s === v.caseScene) seen.push(1); r(s, c) }; v.render(0, 1, 0); gl.render = r; return seen.length })
+  ok('0では壁を一度も描かない', await lost() === 0)
+  await p.selectOption('#quality', 'low'); await p.click('#restart'); await hold(p)
+  ok('画質を替えてやり直しても0のまま', await p.evaluate(() => window.toron.view.wall === 0) && await lost() === 0)
+  await p.reload(); await p.waitForFunction(() => document.documentElement.dataset.ready); ok('読み込み直しても0のまま', (await at())[1] === 0 && (await at())[0] === '0　非表示')
+  await p.click('#play'); await hold(p); await p.keyboard.press('Escape'); await p.focus('#wall'); await p.keyboard.press('End')
+  ok('100へ戻すと、奥と手前の2回描く', (await at())[1] === 1 && await lost() === 2)
+  await p.context().close()
 }
 
 /** 固定例を、実際の画面・等速・音ありで通す */
@@ -835,9 +1003,9 @@ async function mix() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, score, wall, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['half']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['half'], ['score', 'wall'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

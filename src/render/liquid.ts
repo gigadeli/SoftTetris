@@ -254,6 +254,8 @@ export class Swarm {
   readonly lv = new Uint8Array(SWARM_MAX); readonly col = new Uint8Array(SWARM_MAX); readonly wave = new Uint16Array(SWARM_MAX)
   /** まわりの詰まり具合と、落ち着く詰まり具合 */
   readonly rho = new Float32Array(SWARM_MAX); readonly rest = new Float32Array(SWARM_MAX)
+  /** 水っぽさ。0なら Mood の粘りと抵抗のまま、1なら RESIDUE.thin の値になる */
+  readonly thin = new Float32Array(SWARM_MAX)
   private near = new Float32Array(SWARM_MAX)
   private head = new Int16Array(SIDE * SIDE * LEVELS); private next = new Int16Array(SWARM_MAX)
   private pair = new Int16Array(65536); private dir = new Float32Array(32768 * 3)
@@ -263,17 +265,17 @@ export class Swarm {
     const i = this.n++
     this.x[i] = this.px[i] = x; this.z[i] = this.pz[i] = z; this.vx[i] = this.vz[i] = 0
     this.amp[i] = this.pa[i] = amp; this.aim[i] = 1; this.size[i] = size; this.die[i] = die
-    this.lv[i] = lv; this.col[i] = col; this.wave[i] = wave; this.rho[i] = 0; this.rest[i] = RESIDUE.dense0
+    this.lv[i] = lv; this.col[i] = col; this.wave[i] = wave; this.rho[i] = 0; this.rest[i] = RESIDUE.dense0; this.thin[i] = 0
     return i
   }
   drop(i: number): void {
     const l = --this.n
-    if (i !== l) for (const a of [this.x, this.z, this.px, this.pz, this.pa, this.vx, this.vz, this.amp, this.aim, this.size, this.die, this.lv, this.col, this.wave, this.rho, this.rest]) a[i] = a[l]!
+    if (i !== l) for (const a of [this.x, this.z, this.px, this.pz, this.pa, this.vx, this.vz, this.amp, this.aim, this.size, this.die, this.lv, this.col, this.wave, this.rho, this.rest, this.thin]) a[i] = a[l]!
   }
 
   /** dt 秒だけ進める。at(level) がその高さの場を返す */
   step(dt: number, at: (lv: number) => Ground | null, mood: Mood): void {
-    const { n, x, z, vx, vz, amp, lv, rho, rest, near, head, next, pair, dir } = this
+    const { n, x, z, vx, vz, amp, lv, rho, rest, thin, near, head, next, pair, dir } = this, less = (RESIDUE.thin.visc - mood.visc) / 2, light = RESIDUE.thin.drag - mood.drag
     head.fill(-1)
     for (let i = 0; i < n; i++) {
       const b = (lv[i]! * SIDE + Math.min(SIDE - 1, Math.max(0, (z[i]! / CELL) | 0))) * SIDE + Math.min(SIDE - 1, Math.max(0, (x[i]! / CELL) | 0))
@@ -301,11 +303,10 @@ export class Swarm {
     for (let k = 0; k < m; k++) {
       const i = pair[k * 2]!, j = pair[k * 2 + 1]!, w = dir[k * 3 + 2]!
       const p = ((P(i) + P(j)) * w + mood.near * (near[i]! + near[j]!) * w * w) * dt, ux = dir[k * 3]! * p, uz = dir[k * 3 + 1]! * p
-      const c = Math.min(0.45, mood.visc * w * dt), ax = (vx[j]! - vx[i]!) * c, az = (vz[j]! - vz[i]!) * c
+      const c = Math.min(0.45, (mood.visc + less * (thin[i]! + thin[j]!)) * w * dt), ax = (vx[j]! - vx[i]!) * c, az = (vz[j]! - vz[i]!) * c
       vx[i]! += (ax - ux) * amp[j]!; vz[i]! += (az - uz) * amp[j]!
       vx[j]! -= (ax - ux) * amp[i]!; vz[j]! -= (az - uz) * amp[i]!
     }
-    const keep = Math.exp(-mood.drag * dt)
     for (let i = 0; i < n; i++) {
       const g = at(lv[i]!)
       let kx = 0, kz = 0
@@ -317,6 +318,7 @@ export class Swarm {
           kx = ex * RESIDUE.squeeze * s; kz = ez * RESIDUE.squeeze * s
         }
       }
+      const keep = Math.exp(-(mood.drag + light * thin[i]!) * dt)
       vx[i]! *= keep; vz[i]! *= keep
       const top = 5, l = Math.hypot(vx[i]!, vz[i]!), q = l > top ? top / l : 1
       vx[i]! *= q; vz[i]! *= q
