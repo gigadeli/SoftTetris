@@ -253,6 +253,7 @@ async function touch() {
 async function twice(name, opt, seed = 4) {
   const p = await open(opt), finger = !!opt.hasTouch, cdp = finger ? await p.context().newCDPSession(p) : null
   await (finger ? p.tap('#play') : p.click('#play')); await hold(p); await still(p)
+  ok(`${name}: 対応するキーは、キーボードのある端末にだけ出る`, await p.evaluate(f => { const k = [...document.querySelectorAll('#dock kbd, #pause kbd')]; return k.length === 9 && k.every(e => (e.getClientRects().length > 0) === !f) && k.map(e => e.textContent).join() === 'Esc,Q,W,E,A,V,D,S＋Space,Space' }, finger))
   ok(`${name}: 手に合わせた案内が出る`, await p.evaluate(f => { const e = document.getElementById('say'); return e.classList.contains('on') && e.textContent.includes(f ? 'ダブルタップ' : 'ダブルクリック') }, finger))
   const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
   const down = ([x, y]) => finger ? send('touchStart', [{ x, y }]) : p.mouse.move(x, y).then(() => p.mouse.down()), up = () => finger ? send('touchEnd', []) : p.mouse.up()

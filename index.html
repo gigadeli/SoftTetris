@@ -25,24 +25,24 @@
   </div>
   <nav class="tools">
     <button id="mute" class="icon" aria-pressed="false" aria-label="音を消す"></button>
-    <button id="pause" class="icon" aria-label="一時停止"></button>
+    <button id="pause" class="icon" aria-label="一時停止" title="一時停止（Esc）"><i></i><kbd aria-hidden="true">Esc</kbd></button>
   </nav>
 </header>
 
 <div id="dock" hidden>
   <div class="group turn">
-    <button data-do="spin" aria-label="回す" title="回す（Q）"><i></i></button>
-    <button data-do="tilt" aria-label="倒す" title="倒す（W）"><i></i></button>
-    <button data-do="roll" aria-label="転がす" title="転がす（E）"><i></i></button>
+    <button data-do="spin" aria-label="回す" title="回す（Q）"><i></i><kbd aria-hidden="true">Q</kbd></button>
+    <button data-do="tilt" aria-label="倒す" title="倒す（W）"><i></i><kbd aria-hidden="true">W</kbd></button>
+    <button data-do="roll" aria-label="転がす" title="転がす（E）"><i></i><kbd aria-hidden="true">E</kbd></button>
   </div>
   <div class="group look">
-    <button data-do="left" aria-label="箱を左へ回す" title="箱を左へ回す（A）"><i></i></button>
-    <button data-do="top" aria-label="真上から見る" title="真上から見る（V）" aria-pressed="false"><i></i></button>
-    <button data-do="right" aria-label="箱を右へ回す" title="箱を右へ回す（D）"><i></i></button>
+    <button data-do="left" aria-label="箱を左へ回す" title="箱を左へ回す（A）"><i></i><kbd aria-hidden="true">A</kbd></button>
+    <button data-do="top" aria-label="真上から見る" title="真上から見る（V）" aria-pressed="false"><i></i><kbd aria-hidden="true">V</kbd></button>
+    <button data-do="right" aria-label="箱を右へ回す" title="箱を右へ回す（D）"><i></i><kbd aria-hidden="true">D</kbd></button>
   </div>
   <div class="group act">
-    <button data-do="gentle" title="そっと（Sを押しながらSpace）">そっと</button>
-    <button data-do="drop" class="drop" title="落とす（Space）">落とす</button>
+    <button data-do="gentle" title="そっと（Sを押しながらSpace）"><span>そっと</span><kbd aria-hidden="true">S＋Space</kbd></button>
+    <button data-do="drop" class="drop" title="落とす（Space）"><span>落とす</span><kbd aria-hidden="true">Space</kbd></button>
   </div>
   <button id="replay" class="drop">もういちど</button>
 </div>
@@ -55,7 +55,7 @@
 </section>
 
 <section id="paused" class="sheet" role="dialog" aria-label="ひとやすみ">
-  <button id="resume" class="drop">つづける</button>
+  <button id="resume" class="drop"><span>つづける</span><kbd aria-hidden="true">Esc</kbd></button>
   <div class="settings">
     <label>音量<input id="volume" type="range" min="0" max="100" step="1"></label>
     <label>箱の壁<input id="wall" type="range" min="0" max="100" step="1"></label>

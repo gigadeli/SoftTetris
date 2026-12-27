@@ -18,7 +18,7 @@ const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80'
 
 const HIGH = '高すぎて置けません', FAR = 'この向きでは届きません'
 // 初めての案内。いま使っている手に合わせる
-const HINTS = { mouse: 'クリックで動かし、ダブルクリックで落とす', touch: 'タップで動かし、ダブルタップで落とす' }
+const HINTS = { mouse: 'クリックか矢印キーで動かし、ダブルクリックで落とす', touch: 'タップで動かし、ダブルタップで落とす' }
 const digits = (n: number): string => n.toLocaleString('ja-JP')
 
 /**
@@ -235,7 +235,7 @@ export class App {
 
   private bind(): void {
     for (const b of document.querySelectorAll<HTMLElement>('#dock [data-do] i')) b.innerHTML = ICONS[(b.parentElement!.dataset.do as keyof typeof ICONS)] ?? ''
-    $('pause').innerHTML = ICONS.pause
+    $('pause').querySelector('i')!.innerHTML = ICONS.pause
     this.muteIcon()
     const wake = () => { void this.audio.start().then(ok => { if (!ok) this.say('音を読み込めませんでした。もう一度押すと再試行します', 3000) }) }
     addEventListener('pointerdown', wake, { capture: true })
