@@ -45,8 +45,12 @@ function press(el: HTMLElement, act: () => void, mark: () => number = () => 0, f
 /** 加点に添える理由。1面だけ消したときは、点だけで伝わる */
 const gainText = (layers: number, chain: number): string => [...(chain > 1 ? [`${chain}れんさ`] : []), ...(layers > 1 ? [`${layers}面同時`] : [])].join(' ')
 
-/** 対戦のとき、もう一人の側を受け持つもの。?battle だけが使う */
+/** 対戦のとき、もう一人の側を受け持つもの */
 export interface Arena {
+  /** 本物の相手がいて、こちらの都合では止められないか */
+  readonly live?: boolean
+  /** 始まりを待っていて、まだ進めないか */
+  readonly waiting?: boolean
   /** 新しい試合を始める。中で startGame を呼ぶ */
   start(): void
   shown(s: Screen): void
@@ -219,6 +223,11 @@ export class App {
     clearTimeout(this.gainTimer); $('gain').classList.remove('on')
   }
 
+  /** 友だちとの対戦へ。部屋番号があれば、その部屋に入る。使う人だけが読み込む */
+  async versus(room = ''): Promise<void> {
+    try { (await import('../battle/online')).openRooms(this, room) } catch (e) { console.warn(e); this.say('つながりませんでした', 3000) }
+  }
+
   /** 画面のボタンから始める。対戦の画面では、相手ごと始め直す */
   private begin(): void { if (this.arena) this.arena.start(); else this.startGame() }
 
@@ -261,7 +270,7 @@ export class App {
     if (ms < Infinity) this.sayTimer = window.setTimeout(() => e.classList.remove('on'), ms)
   }
   /** 出しっぱなしの案内を、まだその文なら引っ込める */
-  private unsay(text: string): void { const e = $('say'); if (e.textContent === text) e.classList.remove('on') }
+  unsay(text: string): void { const e = $('say'); if (e.textContent === text) e.classList.remove('on') }
   /** 出ている案内だけを、別の文に差し替える */
   private unsayTo(from: string, to: string): void { const e = $('say'); if (e.textContent === from && e.classList.contains('on')) e.textContent = to }
 
@@ -272,9 +281,12 @@ export class App {
     this.session++
     $('paused').classList.toggle('open', on)
     this.layout()
+    // 相手がいる試合は、設定を開いても進み続ける
+    const stop = !this.arena?.live
     if (on) {
-      this.audio.pause(); $('resume').focus({ preventScroll: true })
-    } else this.audio.resume()
+      if (stop) this.audio.pause()
+      $('resume').focus({ preventScroll: true })
+    } else if (stop) this.audio.resume()
   }
 
   // ---- 入力 ----
@@ -293,6 +305,7 @@ export class App {
     addEventListener('keydown', () => this.grip.abandon(), { capture: true })
 
     $('play').onclick = () => this.begin()
+    $('versus').onclick = () => void this.versus()
     for (const r of this.widths) r.onchange = () => this.choose(+r.value as Wide)
     $('pause').onclick = () => this.setPaused(true)
     $('resume').onclick = () => this.setPaused(false)
@@ -365,6 +378,7 @@ export class App {
     this.grip.cancel()
     this.game.setLow(false)
     if (this.lab) return
+    if (this.arena?.live) { if (document.hidden) this.audio.pause(); return }
     if (this.screen === 'game' && !this.over && this.game.phase !== 'over') this.setPaused(true)
     else this.audio.pause()
   }
@@ -558,6 +572,7 @@ export class App {
     const g = this.game
     window.setTimeout(() => {
       if (this.game !== g || this.screen !== 'game' || this.skipOver) return
+      if (this.arena?.live) this.setPaused(false)
       this.over = true; $('over').classList.add('open'); this.layout(); $('again').focus({ preventScroll: true })
     }, 900)
   }
@@ -565,7 +580,7 @@ export class App {
   /** 120 Hzの1刻み。2回に1回、60 Hzのルールを進める */
   private advance(): void {
     if (this.screen === 'game') {
-      if (this.half === 0) { this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece); this.arena?.tick() }
+      if (this.half === 0 && !this.arena?.waiting) { this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece); this.arena?.tick() }
       this.half ^= 1
     } else (this.bench ?? this.toy).follow()
     const c = sounding(this.audio, this.stage, this.speed === 1 && this.screen !== 'start')
@@ -580,7 +595,7 @@ export class App {
     this.last = now
     if (raw < 0.1) this.frameSec += (raw - this.frameSec) * 0.05
     const t0 = performance.now()
-    const running = !this.paused && !document.hidden
+    const running = (!this.paused || !!this.arena?.live) && !document.hidden
     const h = 1 / PHYS.hz
     if (running) {
       // 長く止まったあとは追いかけず、そこから再開する

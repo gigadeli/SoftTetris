@@ -1,0 +1,24 @@
+/* 友だちとの対戦。入口・部屋・始まりの数え・結果 */
+#lobby h2 { font-size: 28px; }
+#lobby .drop, #room .drop { margin-top: 14px; min-height: 64px; }
+#join { display: flex; margin-top: 14px; border-radius: 13px; box-shadow: inset 0 0 0 3px var(--ink); }
+#join input { flex: 1; min-width: 0; min-height: 56px; padding: 0 0 0 18px; border: 0; background: none; font-size: 20px; letter-spacing: .06em; user-select: text; -webkit-user-select: text; touch-action: manipulation; }
+#join input::placeholder { color: inherit; opacity: .62; font-size: 16px; letter-spacing: 0; }
+#join button { padding: 0 20px; }
+.note { min-height: 24px; margin-top: 10px; }
+.sheet .back { align-self: flex-start; padding-right: 24px; }
+#room .kind { font-size: 18px; }
+#room .number { font-size: calc(var(--cell) * .84); line-height: 1.2; user-select: text; -webkit-user-select: text; }
+#exit { align-self: flex-start; margin-top: 6px; }
+#quit, #exit { display: none; }
+.online :is(#quit, #exit) { display: block; }
+.online :is(#restart, #home, #look, .settings label:has(#auto)) { display: none; }
+#count { position: fixed; z-index: 2; left: 50%; top: 42%; transform: translate(-50%, -50%); font-size: 132px; line-height: 1; pointer-events: none; }
+body:has(#paused.open) #count { visibility: hidden; }
+
+@media (max-height: 480px) and (min-aspect-ratio: 6/5) {
+  #lobby h2 { font-size: 18px; }
+  #lobby .drop, #room .drop { margin-top: 8px; min-height: 48px; }
+  #join { margin-top: 8px; } #join input { min-height: 44px; }
+  .note { margin-top: 4px; } #count { font-size: 88px; }
+}

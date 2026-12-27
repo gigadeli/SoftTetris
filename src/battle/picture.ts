@@ -1,13 +1,15 @@
 import { BUTTON } from '../app/app'
-import type { Board } from '../game/board'
 import { cellKey, SIZE, type V3 } from '../game/types'
 import { CAMERA } from '../tuning'
 
 const MILK = '#f3eff8', INK = '#3a2856'
 const AZ = (CAMERA.azimuth * Math.PI) / 180, EL = (CAMERA.elevation * Math.PI) / 180
 
+/** 絵にする塊。相手の端末から届いた盤面も、手元の盤面も同じ形で渡す */
+export type Lump = { color: number; cells: readonly V3[] }
+
 /** 相手の箱を、小さな積み木の絵で描く。一手ごとに一度だけ呼ぶので、描画の負担にならない */
-export function picture(canvas: HTMLCanvasElement, board: Board): void {
+export function picture(canvas: HTMLCanvasElement, lumps: readonly Lump[]): void {
   const dpr = Math.min(3, devicePixelRatio || 1), w = canvas.clientWidth, h = canvas.clientHeight, c = canvas.getContext('2d')!
   if (!w || !h) return
   canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
@@ -21,8 +23,7 @@ export function picture(canvas: HTMLCanvasElement, board: Board): void {
   c.strokeStyle = 'rgba(58, 40, 86, .32)'; c.lineWidth = 1
   line([[0, 0, 0], [W, 0, 0], [W, 0, D], [0, 0, D]], true); c.fillStyle = 'rgba(255, 255, 255, .5)'; c.fill(); c.stroke()
   for (const [x, z] of [[0, 0], [W, 0], [0, D]] as const) { line([[x, 0, z], [x, H, z]]); c.stroke() }
-  const grid = board.grid(), color = new Map([...board.blobs.values()].map(b => [b.id, BUTTON[b.color] ?? MILK]))
-  const cells = [...grid].map(([key, id]) => ({ p: key.split(',').map(Number) as unknown as V3, id }))
+  const cells = lumps.flatMap((b, id) => b.cells.map(p => ({ p, id }))), grid = new Map(cells.map(({ p, id }) => [cellKey(p), id]))
   const near = (p: V3): number => (p[0] * Math.sin(AZ) + p[2] * Math.cos(AZ)) * Math.cos(EL) + p[1] * Math.sin(EL)
   cells.sort((a, b) => near(a.p) - near(b.p))
   // 見えるのは上・右・手前の三面。同じ塊の続きには線を引かない
@@ -34,7 +35,7 @@ export function picture(canvas: HTMLCanvasElement, board: Board): void {
     if (grid.has(cellKey(add(p, n)))) continue
     const o: V3 = [p[0] + n[0], p[1] + n[1], p[2] + n[2]], q = [o, add(o, u), add(add(o, u), v), add(o, v)]
     line(q, true)
-    c.fillStyle = color.get(id)!; c.fill()
+    c.fillStyle = BUTTON[lumps[id]!.color] ?? MILK; c.fill()
     if (shade) { c.globalAlpha = shade; c.fillStyle = INK; c.fill(); c.globalAlpha = 1 }
     c.strokeStyle = 'rgba(58, 40, 86, .45)'; c.lineWidth = Math.max(0.8, k * 0.07)
     const edge = [[v, -1, 0, 1], [u, 1, 1, 2], [v, 1, 2, 3], [u, -1, 3, 0]] as const

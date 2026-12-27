@@ -12,6 +12,8 @@ try {
   lab?.openLab(app)
   // 対戦の試作。相手は自動で、通信はしない
   if (q.has('battle')) (await import('./battle/arena')).openArena(app)
+  // 友だちから届いたリンク
+  else if (q.has('room')) await app.versus(q.get('room')!)
   if (q.has('seed')) app.startGame(Number(q.get('seed')))
   // 検証用の入口。開発時と ?lab のときだけ公開する
   if (import.meta.env.DEV || q.has('lab') || q.has('battle')) (window as unknown as { toron: App }).toron = app

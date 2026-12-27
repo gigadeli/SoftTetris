@@ -30,7 +30,7 @@ body:not(.duel) #arena div { display: none; }
   .duel #clock { top: calc(max(14px, env(safe-area-inset-top)) + 70px); } #clock b { display: block; width: fit-content; margin-inline: auto; font-size: 26px; line-height: 40px; }
   #clock .due { gap: 4px; } #clock .due i { width: 14px; height: 14px; border-radius: 4px; }
   .duel #gain { max-width: 120px; white-space: normal; }
-  .duel #say { top: calc(max(14px, env(safe-area-inset-top)) + 136px); }
+  .duel #say { top: calc(max(14px, env(safe-area-inset-top)) + 136px); left: 14px; right: 116px; transform: none; width: auto; min-width: 0; white-space: normal; word-break: keep-all; line-height: 1.35; text-align: center; }
   .duel #rival { right: 14px; top: calc(max(14px, env(safe-area-inset-top)) + 48px); width: 92px; }
   #rival > p:first-child span { display: none; } #rival > p:first-child { justify-content: flex-end; }
   #rival b { font-size: 18px; line-height: 1.2; } #rival canvas { height: 100px; }
@@ -42,3 +42,5 @@ body:not(.duel) #arena div { display: none; }
   #clock b { font-size: 26px; line-height: 36px; }
   #arena { bottom: 8px; } #arena label { min-height: 30px; }
 }
+/* 試作の画面からは、友だちとの対戦へ入らない */
+.arena #versus { display: none; }

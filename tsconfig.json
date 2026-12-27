@@ -6,5 +6,5 @@
     "noFallthroughCasesInSwitch": true, "skipLibCheck": true, "noEmit": true,
     "resolveJsonModule": true, "isolatedModules": true
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests", "server"]
 }
