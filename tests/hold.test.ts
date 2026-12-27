@@ -117,13 +117,13 @@ describe('そっとに掛かる時間', () => {
 })
 
 describe('でたらめな連打', () => {
-  for (let seed = 1; seed <= 6; seed++) it(`種${seed}: 一度だけ離れ、着地の時刻と場所がルールと柔体でそろう`, () => {
+  for (let seed = 1; seed <= 12; seed++) it(`種${seed}: 一度だけ離れ、着地の時刻と場所がルールと柔体でそろう`, () => {
     PHYS.substeps = 4
     const t = rig(seed), rnd = new Rng(seed * 77)
-    const shapes: ShapeName[] = ['bar', 'elbow', 'square', 'corner', 'twist']
+    const shapes: ShapeName[] = ['bar', 'elbow', 'square', 'corner', 'twist', 'line', 'ell', 'tee', 'zig']
     wall(t, [[2, 1], [2, 2]], 3); wall(t, [[0, 3], [1, 3]], 2)
     for (let n = 0; n < 5; n++) {
-      const p = t.g.hold(shapes[rnd.int(5)]!, n, { x: rnd.int(4), z: rnd.int(4) })
+      const p = t.g.hold(shapes[rnd.int(9)]!, n, { x: rnd.int(4), z: rnd.int(4) })
       for (let k = 0; k < 14; k++) {
         const a = rnd.int(5)
         if (a < 2) t.g.move(rnd.int(3) - 1, rnd.int(3) - 1)

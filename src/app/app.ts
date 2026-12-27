@@ -1,5 +1,6 @@
 import { JellyAudio } from '../audio/engine'
-import { Game, type GameEvent } from '../game/game'
+import { Game, type Duel, type GameEvent } from '../game/game'
+import { SHAPES } from '../game/shapes'
 import { WIDE, type Axis, type Wide } from '../game/types'
 import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
@@ -14,7 +15,7 @@ import { Toy } from './toy'
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T
 type Screen = 'start' | 'game' | 'toy'
 /** ボタンの地色。どれも濃い文字が読める明るさにそろえる */
-const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80']
+export const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80']
 
 const HIGH = '高すぎて置けません', FAR = 'この向きでは届きません'
 // 初めての案内。いま使っている手に合わせる
@@ -44,11 +45,24 @@ function press(el: HTMLElement, act: () => void, mark: () => number = () => 0, f
 /** 加点に添える理由。1面だけ消したときは、点だけで伝わる */
 const gainText = (layers: number, chain: number): string => [...(chain > 1 ? [`${chain}れんさ`] : []), ...(layers > 1 ? [`${layers}面同時`] : [])].join(' ')
 
+/** 対戦のとき、もう一人の側を受け持つもの。?battle だけが使う */
+export interface Arena {
+  /** 新しい試合を始める。中で startGame を呼ぶ */
+  start(): void
+  shown(s: Screen): void
+  heard(e: GameEvent): void
+  /** ルールの1刻みごと */
+  tick(): void
+  /** 描画1枚ごと。sec は進んだ実際の時間で、止めている間は 0 */
+  frame(sec: number): void
+}
+
 export class App {
   readonly canvas = $<HTMLCanvasElement>('view')
   readonly view = new JellyRenderer(this.canvas)
   readonly stage = new Stage(this.view)
   readonly toy = new Toy(this.stage)
+  arena: Arena | null = null
   /** 基準シーンの代わりに動かす、検証場の固定の盤面 */
   bench: { follow(): void } | null = null
   readonly audio: JellyAudio
@@ -70,6 +84,9 @@ export class App {
   private half = 0
   private last = 0
   private guideKey = ''
+  private shownNext: Game['next'] | null = null
+  /** 次のゼリーの1マスの大きさ px */
+  private nextCell = 0
   private slowFrames = 0
   private seenFrames = 0
   private sayTimer = 0
@@ -146,6 +163,7 @@ export class App {
     for (const r of this.widths) r.checked = +r.value === WIDE
     $('dock').classList.remove('done')
     this.onToy?.()
+    this.arena?.shown(s)
     this.layout()
   }
 
@@ -172,7 +190,7 @@ export class App {
 
   private bars(): void {
     $('hud').hidden = this.screen === 'start'
-    $('dock').hidden = this.screen !== 'game'
+    $('dock').hidden = $('next').hidden = this.screen !== 'game'
     if (this.toybar) this.toybar.hidden = this.screen !== 'toy'
   }
 
@@ -188,18 +206,21 @@ export class App {
   }
 
   /** シードを渡すと、同じ並びを繰り返せる練習として始め、記録には残さない */
-  startGame(seed?: number): void {
+  startGame(seed?: number, duel: Duel | null = null): void {
     this.stage.reset()
     this.ranked = seed === undefined && !this.lab
     this.bestBefore = this.saved[bestKey('bestScore', WIDE)]
     this.session++
-    this.game = new Game(seed ?? (Math.random() * 2 ** 32) >>> 0)
+    this.game = new Game(seed ?? (Math.random() * 2 ** 32) >>> 0, duel)
     this.game.autoDropSec = this.saved.auto
     this.show('game')
     if (!this.saved.guided) this.say(HINTS[this.hand], Infinity)
     $('score').textContent = '0'; $('score').classList.remove('bump')
     clearTimeout(this.gainTimer); $('gain').classList.remove('on')
   }
+
+  /** 画面のボタンから始める。対戦の画面では、相手ごと始め直す */
+  private begin(): void { if (this.arena) this.arena.start(); else this.startGame() }
 
   layout(): void {
     this.grip.cancel()
@@ -210,6 +231,8 @@ export class App {
     // 横に持った電話は幅が狭くても、文字を左、箱を右に並べる。境目は style.css と同じ
     const wide = !matchMedia('(max-width: 900px) and (max-aspect-ratio: 6/5)').matches, sheet = document.querySelector<HTMLElement>('.sheet.open')
     pad.left = pad.right = pad.top = 0; pad.bottom = 0
+    const spot = $('next').getBoundingClientRect()
+    if (spot.width) { const word = parseFloat(getComputedStyle($('next')).lineHeight); this.view.nextAt = [spot.left + spot.width / 2, (spot.top + word + spot.bottom) / 2]; this.nextCell = Math.min(spot.width / 3.3, (spot.height - word) / 3.4) }
     if (sheet) {
       // どの画面でも、言葉は箱の隣に置く。箱の上には重ねない
       if (wide) pad.left = w * 0.36
@@ -218,6 +241,15 @@ export class App {
       pad.bottom = bar ? h - bar.getBoundingClientRect().top + 4 : 0
       pad.top = wide ? 6 : 68
     }
+  }
+
+  /** 次のゼリーを、#next の枠のまんなかに出す。止めている間と結果の画面では引っ込める */
+  private preview(): void {
+    const on = this.screen === 'game' && !this.paused && !this.over && this.game.phase !== 'over', { view, game: { next } } = this
+    view.nextSize = on ? this.nextCell : 0
+    if (!on || next === this.shownNext) return
+    this.shownNext = next
+    view.setNext(SHAPES[next.shape], next.color)
   }
 
   private tint(color: number): void { document.documentElement.style.setProperty('--jelly', BUTTON[color % BUTTON.length]!) }
@@ -260,15 +292,15 @@ export class App {
     addEventListener('pointerdown', e => { this.useHand(e.pointerType === 'mouse' ? 'mouse' : 'touch'); if (e.target !== this.canvas || e.button !== 0) this.grip.abandon() }, { capture: true })
     addEventListener('keydown', () => this.grip.abandon(), { capture: true })
 
-    $('play').onclick = () => this.startGame()
+    $('play').onclick = () => this.begin()
     for (const r of this.widths) r.onchange = () => this.choose(+r.value as Wide)
     $('pause').onclick = () => this.setPaused(true)
     $('resume').onclick = () => this.setPaused(false)
-    $('restart').onclick = () => { this.audio.resume(); if (this.screen === 'toy') this.show('toy'); else this.startGame() }
+    $('restart').onclick = () => { this.audio.resume(); if (this.screen === 'toy') this.show('toy'); else this.begin() }
     $('home').onclick = () => { this.audio.resume(); this.stage.reset(); this.show('start') }
-    $('again').onclick = () => this.startGame()
+    $('again').onclick = () => this.begin()
     $('look').onclick = () => { this.skipOver = true; $('over').classList.remove('open'); $('dock').classList.add('done'); this.over = false; this.layout() }
-    $('replay').onclick = () => this.startGame()
+    $('replay').onclick = () => this.begin()
     $('mute').onclick = () => { save(this.saved, { muted: !this.saved.muted }); this.audio.setMuted(this.saved.muted); this.muteIcon() }
     const vol = $<HTMLInputElement>('volume'), auto = $<HTMLSelectElement>('auto'), qual = $<HTMLSelectElement>('quality')
     vol.value = String(Math.round(this.saved.volume * 100)); auto.value = String(this.saved.auto); qual.value = this.saved.quality
@@ -490,7 +522,8 @@ export class App {
       else if (e.type === 'clear') {
         if (this.speed === 1) this.audio.dissolve(this.game.tickCount, e.wave.layers.length)
         this.scored(e.score, gainText(e.wave.layers.length, e.chain), e.gain)
-      } else if (e.type === 'over') this.finish()
+      } else if (e.type === 'over' && !this.arena) this.finish()
+      this.arena?.heard(e)
     }
   }
   /** 合計をすぐに書き換え、消したときは内訳をそばに短く出す。自己ベストは越えた時点で残す */
@@ -518,6 +551,11 @@ export class App {
     $('rscore').textContent = digits(g.score); $('rbest').textContent = fresh ? '自己ベスト更新' : best ? `自己ベスト ${digits(best)}` : ''
     $('rtotal').textContent = g.cleared ? `${digits(g.cleared)}面　${digits(g.bestChain)}れんさ` : ''
     if (this.ranked) save(s, marks(WIDE, { bestCleared: g.cleared, bestChain: g.bestChain }))
+    this.reveal()
+  }
+  /** 最後の一手が静まってから、結果を出す */
+  reveal(): void {
+    const g = this.game
     window.setTimeout(() => {
       if (this.game !== g || this.screen !== 'game' || this.skipOver) return
       this.over = true; $('over').classList.add('open'); this.layout(); $('again').focus({ preventScroll: true })
@@ -527,7 +565,7 @@ export class App {
   /** 120 Hzの1刻み。2回に1回、60 Hzのルールを進める */
   private advance(): void {
     if (this.screen === 'game') {
-      if (this.half === 0) { this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece) }
+      if (this.half === 0) { this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece); this.arena?.tick() }
       this.half ^= 1
     } else (this.bench ?? this.toy).follow()
     const c = sounding(this.audio, this.stage, this.speed === 1 && this.screen !== 'start')
@@ -557,8 +595,10 @@ export class App {
       landingsAhead(this.audio, this.stage, lead, this.frameSec)
       if (this.screen === 'game') meltAhead(this.audio, this.game, this.half, lead, this.frameSec)
     }
+    if (this.screen === 'game') this.arena?.frame(running ? Math.min(raw, 0.25) : 0)
     this.stage.prewarm()
     this.guides()
+    this.preview()
     // 視点はいつでも動く。くぼみや濃さの変化は遊びの時計に合わせ、一時停止で一緒に止める。
     // 速度0は確認用の手送りなので止めず、その刻みの形に落ち着かせる
     const dt = Math.min(raw, 0.1)
@@ -595,7 +635,7 @@ export class App {
     $('dock').classList.toggle('wait', this.screen === 'game' && !p)
     if (!p) { if (this.guideKey) { this.guideKey = ''; this.used(); this.unsay(HIGH); this.cursor(); for (const id of g.board.blobs.keys()) v.setFade(id, 1) } return }
     // 構えたピースが高くなる終盤だけ、枠を少し広げる
-    rig.frameTop = Math.max(7.3, g.hoverY(p, false) + 2.0)
+    rig.frameTop = Math.max(7.3, g.hoverY(p, false) + Math.max(2, ...g.relCells(p).map(c => c[1] + 1)))
     // 視点が回っている間も、マウスの下にある列を追う
     if (this.mouse) this.cursor()
     const seen = this.grip.touch && this.grip.mode === 'piece', hover = this.hover && (this.hover.x !== p.x || this.hover.z !== p.z) ? this.hover : null

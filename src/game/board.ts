@@ -41,6 +41,16 @@ export function placements(heights: Heights, shape: readonly V3[]): { cells: V3[
   return out
 }
 
+/** 平たい板を、水平のまま置ける所すべて */
+export function platesFit(heights: Heights, [a, b]: readonly [number, number]): { cells: V3[]; at: Placement }[] {
+  const [W, , D] = SIZE, out: { cells: V3[]; at: Placement }[] = []
+  for (const [w, d] of a === b ? [[a, b]] : [[a, b], [b, a]] as const) {
+    const cells = Array.from({ length: w! * d! }, (_, i) => [i % w!, 0, Math.floor(i / w!)] as V3)
+    for (let v = 0; v < D; v++) for (let u = 0; u < W; u++) { const at = landing(heights, cells, u, v); if (at) out.push({ cells, at }) }
+  }
+  return out
+}
+
 export const canFit = (heights: Heights, shape: readonly V3[]): boolean => placements(heights, shape).length > 0
 
 const NEIGHBORS: readonly V3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]

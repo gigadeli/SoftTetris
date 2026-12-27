@@ -21,7 +21,7 @@ export class Rng {
   }
 }
 
-const BAG: readonly ShapeName[] = ['bar', 'bar', 'elbow', 'elbow', 'square', 'corner', 'twist']
+const BAG: readonly ShapeName[] = ['bar', 'bar', 'elbow', 'elbow', 'square', 'corner', 'twist', 'line', 'ell', 'tee', 'zig']
 
 /** 小さな形を多めに入れた袋を混ぜて順に出す */
 export class Bag {

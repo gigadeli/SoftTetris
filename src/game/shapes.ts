@@ -1,14 +1,19 @@
 import type { Axis, V3 } from './types'
 
-export type ShapeName = 'bar' | 'elbow' | 'square' | 'corner' | 'twist'
+export type ShapeName = 'bar' | 'elbow' | 'square' | 'corner' | 'twist' | 'line' | 'ell' | 'tee' | 'zig'
 
-/** 相対座標。先頭のセルを回転の基準にする。handoff/cases.json の shapes と一致する。 */
+/** 相対座標。先頭のセルを回転の基準にする。はじめの五つは handoff/cases.json の shapes と一致する。 */
 export const SHAPES: Record<ShapeName, readonly V3[]> = {
   bar: [[0, 0, 0], [1, 0, 0]],
   elbow: [[0, 0, 0], [1, 0, 0], [0, 0, 1]],
   square: [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]],
   corner: [[0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 1, 0]],
   twist: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [1, 1, 1]],
+  // 三つ並びを含む形は、まんなかを基準にする。回しても大きく振れない
+  line: [[0, 0, 0], [-1, 0, 0], [1, 0, 0]],
+  ell: [[0, 0, 0], [-1, 0, 0], [1, 0, 0], [1, 0, 1]],
+  tee: [[0, 0, 0], [-1, 0, 0], [1, 0, 0], [0, 0, 1]],
+  zig: [[0, 0, 0], [-1, 0, 0], [0, 0, 1], [1, 0, 1]],
 }
 
 /** 行優先 3×3 整数行列 */

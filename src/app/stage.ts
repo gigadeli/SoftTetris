@@ -1,4 +1,4 @@
-import type { Game, GameEvent, Piece } from '../game/game'
+import type { Game, GameEvent, Piece, Plate } from '../game/game'
 import { SHAPES } from '../game/shapes'
 import type { Blob } from '../game/board'
 import { cellKey, setWide, SIZE, WIDE, type BlobId, type V3, type Wide } from '../game/types'
@@ -8,7 +8,7 @@ import type { Spot } from '../audio/idle'
 import { World, type Contact } from '../physics/world'
 import type { Pour } from '../render/melt'
 import type { GuideCell, GuideMark, Job, JellyRenderer } from '../render/renderer'
-import { IDLE, MELT, PHYS, RULES } from '../tuning'
+import { BATTLE, IDLE, MELT, PHYS, RULES } from '../tuning'
 
 const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは重ならない
 
@@ -74,6 +74,21 @@ export class Stage {
     this.held = p.id
   }
 
+  /** 対戦の板を落とし始める。構えずに、箱の上から何枚か続けて落ちてくる */
+  private rain(plates: readonly Plate[]): void {
+    for (const p of plates) {
+      const b = new SoftBody(p.id, p.cells, BATTLE.color), [x, y, z] = b.pivot
+      b.setPose([x + p.at[0], y + p.from, z + p.at[2]], [0, 0, 0, 1])
+      this.world.add(b)
+      this.view.add(b)
+      this.view.setFade(p.id, 0.02, true)
+      this.view.setFade(p.id, 1)
+      b.drop(y + p.at[1])
+    }
+  }
+  /** 出てくると分かっている形を、先に用意しておく */
+  expect(cells: readonly V3[]): void { this.shapes.push(() => this.view.prepare(cells)) }
+
   /** 構え中のピースの姿勢を、ルールの刻み(60 Hz)ごとに渡す */
   follow(p: Piece | null): void {
     if (!p || this.held !== p.id) return
@@ -119,7 +134,8 @@ export class Stage {
   handle(e: GameEvent, game?: Game): void {
     const { world, view } = this
     switch (e.type) {
-      case 'land': if (game) this.foresee(game); return
+      case 'land': case 'junked': if (game) this.foresee(game); return
+      case 'junk': this.rain(e.plates); return
       case 'spawn': this.hold(e.piece); return
       case 'release': {
         const b = world.bodies.get(e.piece.id)!

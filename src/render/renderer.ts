@@ -5,7 +5,7 @@ import { Bonds } from '../physics/bonds'
 import type { Contact } from '../physics/world'
 import { buildSurface, field, ISO, type Surface } from '../physics/shape'
 import { Skin } from '../physics/skin'
-import { CAMERA, FUSE, JELLIES, LOOK, MELT, QUALITY, PHYS, RULES, type Quality, type QualityName } from '../tuning'
+import { CAMERA, FUSE, JELLIES, LOOK, MELT, NEXT, QUALITY, PHYS, RULES, type Quality, type QualityName } from '../tuning'
 import { Blend } from './blend'
 import { CameraRig } from './camera'
 import { Dents } from './dents'
@@ -57,6 +57,8 @@ export type GuideCell = { pos: V3; edges: [number, number, number, number] }
 /** 指の外に出す印。2: z が一定の壁、3: x が一定の壁、4: 台座に寝かせた塗りの印 */
 export type GuideMark = { kind: 2 | 3 | 4; pos: [number, number, number]; edges: [number, number, number, number]; size: [number, number] }
 
+type Next = { body: SoftBody; slot: number; mesh: THREE.Mesh; skin: Skin; pos: Float32Array; nor: Float32Array; fade: number }
+
 const surfaces = new Map<string, Surface>()
 function surfaceFor(cells: readonly V3[], parent: readonly V3[] | undefined, mesh: 'high' | 'low'): { surf: Surface; key: string } {
   const key = mesh + cells.join(';') + (parent ? '/' + parent.join(';') : '')
@@ -84,6 +86,10 @@ export class JellyRenderer {
   private views = new Map<BlobId, View>()
   private flows: Flow[] = []
   private draft: Draft | null = null
+  private next: Next | null = null
+  /** 次のゼリーを出す場所(画面の px)と、1マスの大きさ(px)。0なら出さない */
+  nextAt: readonly [number, number] = [0, 0]
+  nextSize = 0
   residue = new Residue(QUALITY.high)
   private pools = new Map<number, Pool>()
   private beads: Bead[] = []
@@ -222,7 +228,10 @@ export class JellyRenderer {
     for (const m of [this.mat.gbuf, this.mat.gback]) m.uniforms.uSeek!.value = this.quality.seek
     this.poolKey = ''
     if (this.blend.setQuality(this.quality.dye, this.quality.veins)) { this.mat.shade.uniforms.uMixA!.value = this.blend.absorb; this.mat.shade.uniforms.uMixS!.value = this.blend.scatter }
-    if (remesh) for (const v of [...this.views.values()]) { this.drop(v.body.id); this.add(v.body) }
+    if (remesh) {
+      for (const v of [...this.views.values()]) { this.drop(v.body.id); this.add(v.body) }
+      if (this.next) this.setNext(this.next.body.cells, this.next.body.color)
+    }
     this.w = 0
   }
 
@@ -315,6 +324,46 @@ export class JellyRenderer {
     new Skin(new SoftBody(-1, cells, 0), surf, key)
   }
 
+  /** 次に出てくるゼリーを替える。null なら引っ込める。盤面の塊ではないので、箱の光や影には加えない */
+  setNext(cells: readonly V3[] | null, color = 0): void {
+    const n = this.next
+    if (n) { this.jelly.remove(n.mesh); n.mesh.geometry.dispose(); this.freeSlots.push(n.slot); this.next = null }
+    if (!cells) return
+    const body = new SoftBody(-1, cells, color), { surf, key } = surfaceFor(cells, undefined, this.quality.mesh), geo = new THREE.BufferGeometry()
+    const pos = new Float32Array(surf.pos.length), nor = new Float32Array(surf.pos.length)
+    for (const [name, a] of [['position', pos], ['normal', nor], ['rest', surf.pos], ['raw', surf.raw]] as const) geo.setAttribute(name, new THREE.BufferAttribute(a, 3))
+    geo.setIndex(new THREE.BufferAttribute(surf.index, 1))
+    const slot = this.takeSlot(), mesh = new THREE.Mesh(geo, this.mat.gbuf), next: Next = { body, slot, mesh, skin: new Skin(body, surf, key), pos, nor, fade: 0 }
+    mesh.frustumCulled = false
+    mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, color, 0, next.fade, 1)
+    this.jelly.add(mesh)
+    this.next = next
+  }
+  /** 視点を動かしても、画面の同じ場所に同じ大きさで見せる。向きは箱と一緒に回り、真上から見ても形が分かる角度を保つ */
+  private syncNext(dt: number): void {
+    const n = this.next, { rig, common } = this
+    if (!n) return
+    n.fade = this.nextSize > 0 ? 1 - (1 - n.fade) * Math.exp(-dt * NEXT.appear) : 0
+    if (n.fade > 0.996) n.fade = 1
+    n.mesh.visible = n.fade > 0.01
+    if (!n.mesh.visible) return
+    const { body } = n, X = common.uRayX!.value as THREE.Vector3, Y = common.uRayY!.value as THREE.Vector3, Z = common.uRayZ!.value as THREE.Vector3, eye = rig.cam.position
+    const u = (this.nextAt[0] / this.w) * 2 - 1, v = 1 - (this.nextAt[1] / this.h) * 2, d = rig.dist - NEXT.near
+    const at = [eye.x + (Z.x + X.x * u + Y.x * v) * d, eye.y + (Z.y + X.y * u + Y.y * v) * d, eye.z + (Z.z + X.z * u + Y.z * v) * d]
+    const size = ((this.nextSize * 2 * d) / (rig.cam.projectionMatrix.elements[5]! * this.h)) * (this.rig.reduced ? 1 : NEXT.small + (1 - NEXT.small) * n.fade)
+    const turn = new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(Math.cos(rig.azimuth), 0, -Math.sin(rig.azimuth)), (CAMERA.elevation * Math.PI) / 180 - rig.elevation).elements
+    const mid = [0, 1, 2].map(i => (Math.min(...body.cells.map(c => c[i]!)) + Math.max(...body.cells.map(c => c[i]!)) + 1) / 2)
+    for (let i = 0; i < body.n * 3; i += 3) {
+      const x = body.X[i]! - mid[0]!, y = body.X[i + 1]! - mid[1]!, z = body.X[i + 2]! - mid[2]!
+      for (let a = 0; a < 3; a++) body.x[i + a] = body.tick0[i + a] = at[a]! + (turn[a]! * x + turn[4 + a]! * y + turn[8 + a]! * z) * size
+    }
+    if (n.skin.update(1, 1, n.pos, n.nor)) n.mesh.geometry.getAttribute('position').needsUpdate = n.mesh.geometry.getAttribute('normal').needsUpdate = true
+    // 小さくした分だけ薄くなるので、色を濃く集めて、実物と同じ色に見せる
+    const j = JELLIES[body.color % JELLIES.length]!, o = n.slot * 4, k = this.blobData, q = MAX_BLOBS * 4 + o, w = MAX_BLOBS * 8 + o
+    k.set([...j.absorb, n.fade], o); k.set([...j.scatter, NEXT.shine * Math.min(1, n.fade * 8)], q); k.set([0, 1 / size, 0, 0], w)
+    this.blobTex.needsUpdate = true
+  }
+
   add(body: SoftBody, parentCells?: readonly V3[]): void {
     const { surf, key } = surfaceFor(body.cells, parentCells, this.quality.mesh)
     const skin = new Skin(body, surf, key)
@@ -352,7 +401,7 @@ export class JellyRenderer {
     this.views.delete(id)
     this.volDirty = true
   }
-  clear(): void { this.draft = null; for (const id of [...this.views.keys()]) this.drop(id); this.dry(); this.residue.clear(); this.poolKey = '片付け'; this.syncPools(1); this.dents.clear(); this.blend.clear(); this.syncThreads(1); this.bondStamp = -1 }
+  clear(): void { this.draft = null; this.setNext(null); for (const id of [...this.views.keys()]) this.drop(id); this.dry(); this.residue.clear(); this.poolKey = '片付け'; this.syncPools(1); this.dents.clear(); this.blend.clear(); this.syncThreads(1); this.bondStamp = -1 }
 
   /** 表示の濃さ。手前を遮る塊や、消える塊を薄くする */
   setFade(id: BlobId, aim: number, now = false): void {
@@ -797,6 +846,7 @@ export class JellyRenderer {
     ;(common.uViewProj!.value as THREE.Matrix4).multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
     ;(common.uRes!.value as THREE.Vector2).set(this.iw, this.ih)
     ;(common.uDepthRange!.value as THREE.Vector2).set(Math.max(0.5, rig.dist - 10), 20)
+    this.syncNext(dt)
     common.uPxPerUnit!.value = (this.ih * pr[5]!) / 2 / rig.dist
     common.uCamDist!.value = rig.dist
     common.uGuide!.value = this.guide
@@ -813,7 +863,10 @@ export class JellyRenderer {
     // 1. 光源から見た通過距離
     gl.setRenderTarget(this.rtLight); gl.clear(true, false, false)
     this.jelly.overrideMaterial = mat.light
+    const next = this.next?.mesh, seen = !!next?.visible
+    if (next) next.visible = false
     gl.render(this.jelly, cam)
+    if (next) next.visible = seen
     // 2. 台座と背景、奥の壁
     const [A, B, C] = this.ping as [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget, THREE.WebGLRenderTarget]
     this.pass(mat.bg, B)

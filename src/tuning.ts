@@ -22,10 +22,30 @@ export const RULES = {
   supplyWait: 16,         // 判定後、次のピースが現れるまで tick
 }
 
+/** 次に出てくるゼリー。画面の #next の枠のまんなかに、本物と同じ描き方で小さく浮かべる */
+export const NEXT = {
+  appear: 9,              // 替わるときに現れる速さ 1/秒
+  near: 8.5,              // 箱の中心よりどれだけ手前に置くか マス。箱に隠れず、奥行きの範囲(10)にも収まる
+  small: 0.7,             // 現れ始めの大きさ
+  shine: 0.4,             // 表の照り返し。小さな姿では上面が白く飛び、形と色が読みにくくなるので弱める
+}
+
 /** 得点。盤面の出来事だけで決まり、落とし方・速さ・眺めた時間では変わらない */
 export const SCORE = {
   place: 10,              // 操作ピースが盤面に着いた
   layer: 100,             // 1波で消したN面に、これ × N² × その手の何波目か
+}
+
+/** 対戦。じゃまは平たい板で、消した点 ÷ 100 枚を送る */
+export const BATTLE = {
+  plate: { 4: [2, 2], 5: [3, 3] } as Record<number, readonly [number, number]>,
+  /** 入らないときは、この順に小さくする */
+  smaller: [[3, 3], [2, 3], [2, 2], [1, 2], [1, 1]] as readonly (readonly [number, number])[],
+  most: 3,                // 一度に落ちる枚数
+  holdSec: 10,            // 一手の持ち時間
+  matchSec: { 4: 180, 5: 300 } as Record<number, number>,
+  from: 7.3, gap: 1.25,   // 板が落ち始める高さと、続く板との間 マス
+  color: 6,               // JELLIES の番号。ピースには出ない
 }
 
 export const PHYS = {
@@ -187,6 +207,8 @@ export const JELLIES = [
   { name: '黄', absorb: [0.05, 0.17, 2.9], scatter: [1.0, 0.78, 0.05] },
   { name: '紫', absorb: [0.80, 1.85, 0.32], scatter: [0.42, 0.15, 0.68] },
   { name: '緑', absorb: [1.45, 0.22, 1.7], scatter: [0.22, 0.68, 0.20] },
+  // 対戦のじゃまの板だけに使う
+  { name: '乳白', absorb: [0.03, 0.05, 0.02], scatter: [1.0, 0.97, 1.0] },
 ] as const
 
 export const CAMERA = {

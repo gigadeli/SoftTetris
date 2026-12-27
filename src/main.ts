@@ -8,9 +8,11 @@ try {
   const lab = q.has('lab') ? await import('./app/lab') : null
   const app = new App(!!lab)
   lab?.openLab(app)
+  // 対戦の試作。相手は自動で、通信はしない
+  if (q.has('battle')) (await import('./battle/arena')).openArena(app)
   if (q.has('seed')) app.startGame(Number(q.get('seed')))
   // 検証用の入口。開発時と ?lab のときだけ公開する
-  if (import.meta.env.DEV || q.has('lab')) (window as unknown as { toron: App }).toron = app
+  if (import.meta.env.DEV || q.has('lab') || q.has('battle')) (window as unknown as { toron: App }).toron = app
 } catch (e) {
   console.error(e)
   const p = document.createElement('p')

@@ -31,6 +31,7 @@ export class CameraRig {
   readonly target = new Vector3(2, 2.6, 2)
 
   get azimuth(): number { return this.az }
+  get elevation(): number { return this.el }
   get aimAzimuth(): number { return (this.base + this.turn * 90) * RAD }
   /** 台座スワイプ中のずらし */
   drag = 0

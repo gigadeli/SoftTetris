@@ -1,11 +1,11 @@
-import { RULES, SCORE } from '../tuning'
-import { Board, canFit, landing, placements, type Blob, type ClearWave } from './board'
+import { BATTLE, RULES, SCORE } from '../tuning'
+import { Board, canFit, landing, placements, platesFit, type Blob, type ClearWave } from './board'
 import { carry, clearance, heldAt, matToQuat, settled, type Goal, type Held } from './carry'
 import { Bag, Rng } from './rng'
 import { IDENTITY, ROTATIONS, SHAPES, applyMat, compareCells, mulMat, normalizeCells, quarterTurn, type Mat, type ShapeName } from './shapes'
 import { SIZE, addV, type Axis, type BlobId, type V3 } from './types'
 
-export type Phase = 'hold' | 'fall' | 'impact' | 'squeeze' | 'refall' | 'supply' | 'over'
+export type Phase = 'hold' | 'fall' | 'impact' | 'squeeze' | 'refall' | 'junk' | 'supply' | 'over'
 
 export type Piece = {
   id: BlobId; shape: ShapeName; color: number
@@ -26,6 +26,11 @@ export type DropPlan = {
   impactTick: number
 }
 
+/** 落ちてくる板。cells は板の中の位置、at は着く所、from は落ち始める高さ */
+export type Plate = { id: BlobId; cells: readonly V3[]; at: V3; from: number }
+/** 対戦のときだけ渡す決まり。junk が偽なら、じゃまを送り合わない */
+export type Duel = { plate: readonly [number, number]; holdSec: number; junk: boolean }
+
 export type GameEvent =
   | { type: 'spawn'; piece: Piece }
   | { type: 'pose'; piece: Piece }
@@ -35,6 +40,10 @@ export type GameEvent =
   /** total は消した面数の合計 */
   | { type: 'clear'; wave: ClearWave; chain: number; total: number; gain: number; score: number }
   | { type: 'refall'; wave: ClearWave }
+  /** 対戦だけ。attack は相手へ送る枚数、junk は落ち始めた板、junked はそれがすべて着いたとき */
+  | { type: 'attack'; plates: number }
+  | { type: 'junk'; plates: readonly Plate[] }
+  | { type: 'junked' }
   | { type: 'over'; cleared: number; bestChain: number; score: number }
 
 const COLORS = 6
@@ -47,6 +56,8 @@ export const waveScore = (layers: number, chain: number): number => SCORE.layer 
 export class Game {
   board = new Board()
   piece: Piece | null = null
+  /** 次に出てくるゼリー。出たあとは、そのまた次に替わる */
+  next: { shape: ShapeName; color: number }
   phase: Phase = 'supply'
   tickCount = 0
   score = 0
@@ -57,6 +68,14 @@ export class Game {
   moves = 0
   /** 自動落下までの秒数。0なら手動のみ */
   autoDropSec = 0
+  /** 対戦の相手から来ていて、まだ落ちていない板の枚数 */
+  owed = 0
+  private readonly fate: Rng
+  private plates: Plate[] = []
+  /** この手で、もう板が落ちたか */
+  private hit = false
+  private closing = false
+  private stuck = false
   private chain = 0
   private until = 0
   private heldSince = 0
@@ -71,12 +90,37 @@ export class Game {
   private lastColor = -1
   private events: GameEvent[] = []
 
-  constructor(readonly seed: number) {
+  constructor(readonly seed: number, readonly duel: Duel | null = null) {
+    this.fate = new Rng(seed ^ 0x2c1b3c6d)
     this.bag = new Bag(new Rng(seed))
     this.paint = new Rng(seed ^ 0x51f15e)
+    this.next = this.draw()
   }
 
   drain(): GameEvent[] { const e = this.events; this.events = []; return e }
+
+  /** 相手から板を受け取る。落ちるのは、次に自分の手が着いて何も消えなかったとき */
+  receive(plates: number): void { this.owed += plates }
+
+  /** 時間切れ。もう離した手は最後まで進め、新しい手は出さない */
+  close(): void {
+    if (this.closing || this.phase === 'over') return
+    this.closing = true
+    if (this.phase === 'hold' && !this.waiting) this.end()
+  }
+  /** 時間切れではなく、置けなくなって終わったか */
+  get isStuck(): boolean { return this.stuck }
+
+  /** 持ち時間の残り 0..1。対戦でないとき、構えていないときは 1 */
+  get left(): number {
+    if (!this.duel?.holdSec || this.phase !== 'hold') return 1
+    return this.waiting ? 0 : Math.max(0, 1 - (this.tickCount - this.heldSince) / (this.duel.holdSec * RULES.tickHz))
+  }
+
+  private end(): void {
+    this.phase = 'over'
+    this.events.push({ type: 'over', cleared: this.cleared, bestChain: this.bestChain, score: this.score })
+  }
 
   /** 基準セルから見た、現在の姿勢のセル */
   relCells(p: Piece): V3[] { return SHAPES[p.shape].map(c => applyMat(p.mat, c)) }
@@ -175,6 +219,7 @@ export class Game {
     }
     this.phase = 'fall'
     this.chain = 0
+    this.hit = false
     this.drops++
     this.events.push({ type: 'release', plan: this.plan, piece: { ...p, y }, pivotY: t.pivotY })
   }
@@ -190,6 +235,7 @@ export class Game {
         p.y = to.y - 0.5
         p.at = carry(p.at, to, clearance(this.board.heights(), p.shape, p.at, to))
         if (this.waiting) return
+        if (this.duel) { if (this.duel.holdSec > 0 && this.left <= 0) this.force(p); return }
         if (this.autoDropSec > 0 && this.tickCount - this.heldSince >= this.autoDropSec * RULES.tickHz) this.release()
         return
       }
@@ -205,12 +251,13 @@ export class Game {
       case 'impact': {
         if (this.tickCount < this.until) return
         this.wave = this.board.clear()
-        if (!this.wave) { this.enter('supply', RULES.supplyWait); return }
+        if (!this.wave) { if (!this.junk()) this.enter('supply', RULES.supplyWait); return }
         this.chain++
         this.cleared += this.wave.layers.length
         this.bestChain = Math.max(this.bestChain, this.chain)
         const gain = waveScore(this.wave.layers.length, this.chain)
         this.events.push({ type: 'clear', wave: this.wave, chain: this.chain, total: this.cleared, gain, score: (this.score += gain) })
+        if (this.duel?.junk) this.strike(gain / SCORE.layer)
         this.enter('squeeze', RULES.squeezeTicks)
         return
       }
@@ -224,11 +271,75 @@ export class Game {
       case 'refall':
         if (this.tickCount >= this.until) this.enter('impact', RULES.impactWait)
         return
+      case 'junk':
+        if (this.tickCount < this.until) return
+        for (const p of this.plates) this.board.add(p.cells.map(c => addV(c, p.at)), BATTLE.color, p.id)
+        this.plates = []
+        this.events.push({ type: 'junked' })
+        this.enter('impact', RULES.impactWait)
+        return
       case 'supply':
         if (this.tickCount >= this.until) this.supply()
         return
       case 'over': return
     }
+  }
+
+  /** 送る枚数で、まず自分に来ている板を打ち消す。余りだけが相手へ行く */
+  private strike(plates: number): void {
+    const cut = Math.min(this.owed, plates)
+    this.owed -= cut
+    if (plates > cut) this.events.push({ type: 'attack', plates: plates - cut })
+  }
+
+  /** 何も消えなかった手のあとに、来ている板を落とす。落とすものがなければ false */
+  private junk(): boolean {
+    if (!this.duel?.junk || !this.owed || this.hit || this.chain || this.closing) return false
+    this.hit = true
+    const h = this.board.heights(), first = BATTLE.smaller.findIndex(s => s.join() === this.duel!.plate.join())
+    let ticks = 0
+    for (let n = Math.min(this.owed, BATTLE.most); n > 0; n--) {
+      this.owed--
+      for (const size of BATTLE.smaller.slice(first)) {
+        const fits = platesFit(h, size)
+        if (!fits.length) continue
+        const { cells, at } = fits[this.fate.int(fits.length)]!, from = BATTLE.from + this.plates.length * BATTLE.gap
+        for (const c of cells) h[c[2] + at.v]![c[0] + at.u] = at.y + 1
+        this.plates.push({ id: this.board.allocId(), cells, at: [at.u, at.y, at.v], from })
+        ticks = Math.max(ticks, fallTicks(from - at.y))
+        break
+      }
+    }
+    if (!this.plates.length) return false
+    this.events.push({ type: 'junk', plates: this.plates })
+    this.enter('junk', ticks)
+    return true
+  }
+
+  /** 持ち時間が切れた。置けない所なら、いまの向きと位置にいちばん近い置ける所へ移して離す */
+  private force(p: Piece): void {
+    if (!this.target(p)) {
+      const n = this.nearest(p, p.mat, p.x, p.z)
+      if (!n) return
+      this.set(n)
+    }
+    this.release(false)
+  }
+  /** 向きと位置をまとめて替える */
+  set(to: { mat: Mat; x: number; z: number }): void {
+    const p = this.piece
+    if (this.phase !== 'hold' || !p || this.waiting) return
+    p.mat = to.mat; p.x = to.x; p.z = to.z
+    this.moves++
+    this.events.push({ type: 'pose', piece: { ...p } })
+  }
+  private nearest(p: Piece, mat: Mat, x: number, z: number): { mat: Mat; x: number; z: number } | null {
+    let best: { mat: Mat; x: number; z: number } | null = null, near = Infinity
+    for (const m of ROTATIONS) for (let i = 0; i < SIZE[0]; i++) for (let k = 0; k < SIZE[2]; k++) {
+      const d = (m.every((v, j) => v === mat[j]) ? 0 : 100) + (i - x) ** 2 + (k - z) ** 2
+      if (d < near && this.target({ ...p, mat: m, x: i, z: k })) { near = d; best = { mat: m, x: i, z: k } }
+    }
+    return best
   }
 
   /** 次の tick から数えて何 tick 後に、何層が消えるか。決まっていなければ null */
@@ -246,14 +357,18 @@ export class Game {
     return (this.lastColor = c)
   }
 
+  private draw(): Game['next'] { return { shape: this.bag.next(), color: this.pickColor() } }
+
   private supply(): void {
-    const shape = this.bag.next()
+    if (this.closing) { this.end(); return }
+    const { shape, color } = this.next
     if (!canFit(this.board.heights(), SHAPES[shape])) {
-      this.phase = 'over'
-      this.events.push({ type: 'over', cleared: this.cleared, bestChain: this.bestChain, score: this.score })
+      this.stuck = true
+      this.end()
       return
     }
-    this.hold(shape, this.pickColor())
+    this.next = this.draw()
+    this.hold(shape, color)
   }
 
   /** 指定の形を構える。位置を省くと、合法で中央に近いところから始める。 */

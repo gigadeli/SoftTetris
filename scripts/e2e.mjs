@@ -1162,10 +1162,87 @@ async function idle() {
   }
 }
 
+/** 対戦の試作(?battle)。相手は自動で、通信はしない */
+async function battle() {
+  const p = await open({ viewport: { width: 1440, height: 900 } }, '?battle'), set = (n, v) => p.selectOption(`#arena [name=${n}]`, v), before = await p.evaluate(() => localStorage.getItem('toron.v1'))
+  const now = () => p.evaluate(() => { const t = window.toron, m = t.arena.match; return { 残り: m?.left, 板: t.game.owed, 印: document.querySelectorAll('#clock .due i').length, 段階: t.game.phase, 手: t.game.drops, 塊: t.game.board.blobs.size, 点: t.game.score } })
+  const hold = n => p.waitForFunction(k => window.toron.game.phase === 'hold' && window.toron.game.drops >= k, n, { timeout: 20000 })
+  await set('skill', 'idle'); await set('hold', '7'); await p.click('#play'); await hold(0)
+  await p.click('#arena [data-junk="3"]'); await p.waitForTimeout(100); const a = await now()
+  ok('来ている板が、落ちる前に枚数で見える', a.板 === 3 && a.印 === 3 && a.段階 === 'hold', JSON.stringify(a))
+  await p.keyboard.press('Space'); await p.waitForFunction(() => window.toron.game.phase === 'junk', null, { timeout: 5000 })
+  await hold(1); await p.waitForTimeout(100); const b = await now()
+  ok('手が着いたあとに3枚落ちて、箱に残る', b.塊 === 4 && b.板 === 0 && b.印 === 0 && b.点 === 10, JSON.stringify(b))
+  ok('描いている柔体も、盤面と同じ数', await p.evaluate(() => [...window.toron.game.board.blobs.keys()].every(id => window.toron.stage.world.bodies.has(id))))
+  const t0 = Date.now(); await hold(2); const sec = (Date.now() - t0) / 1000
+  ok('持ち時間の7秒が過ぎると、ひとりでに落ちる', sec > 6 && sec < 11, sec.toFixed(1))
+  await p.keyboard.press('Escape'); const c = await now(); await p.waitForTimeout(700); const d = await now()
+  ok('止めている間は、残り時間も止まる', c.残り === d.残り, `${c.残り} ${d.残り}`); await p.keyboard.press('Escape')
+  // 相手の側の板。消したことにして送り、相手が受け取る
+  await p.evaluate(() => { const t = window.toron; t.arena.heard({ type: 'attack', plates: 2 }) }); await p.waitForTimeout(100)
+  ok('送った板が、あいての側に並ぶ', await p.evaluate(() => document.querySelectorAll('#rival .due i').length === 2))
+  await set('skill', 'hard'); await p.waitForFunction(() => window.toron.arena.theirs.score >= 20, null, { timeout: 20000 })
+  ok('自動のあいてが積み、点と絵が変わる', await p.evaluate(() => { const c = document.querySelector('#rival canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 250) n++; return n > 200 && document.querySelector('#rival b').textContent === String(window.toron.arena.theirs.score) }))
+  await p.evaluate(() => { const t = window.toron; t.game.score = 5000; t.arena.match.left = 0.2 }); await p.waitForSelector('#over.open', { timeout: 15000 })
+  ok('時間切れで勝ち負けが出る', await p.evaluate(() => document.querySelector('#over h2').textContent === 'かち' && /^あいて \d+$/.test(document.getElementById('rbest').textContent)))
+  const saved = await p.evaluate(() => JSON.parse(localStorage.getItem('toron.v1') ?? '{}'))
+  ok('対戦の点は、自己ベストに入らない', !saved.bestScore && !saved.bestCleared, `${before} → ${JSON.stringify(saved)}`)
+  await p.click('#again'); await hold(0); const e = await now(); ok('もういちどで、新しい試合になる', e.残り > 170 && e.点 === 0 && e.塊 === 0, JSON.stringify(e))
+  await p.keyboard.press('Escape'); await p.click('#home'); await p.waitForTimeout(200); ok('最初の画面では、対戦の表示を片づける', !(await p.isVisible('#clock')) && !(await p.isVisible('#rival')))
+  await p.context().close()
+  // どの画面でも、残り時間・あいて・ボタン・点が重ならない
+  for (const [w, h, touch] of [[1440, 900, 0], [390, 844, 1], [844, 390, 1], [360, 640, 1]]) {
+    const q = await open({ viewport: { width: w, height: h }, ...(touch ? { isMobile: true, hasTouch: true } : {}) }, '?battle'); await q.click('#play'); await q.waitForTimeout(600)
+    await q.evaluate(() => { document.getElementById('score').textContent = '12,340'; const [b, a] = document.getElementById('gain').children; b.textContent = '+1,800'; a.textContent = '2れんさ 3面同時'; window.toron.game.receive(7) }); await q.waitForTimeout(200)
+    const hit = await q.evaluate(() => { const e = ['#score', '#gain', '#clock b', '#clock .due', '#next', '#rival', '.tools', '#dock'].map(s => [s, document.querySelector(s).getBoundingClientRect()]), out = []; for (const [i, [a, r]] of e.entries()) { if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) out.push(`${a} 画面の外`); for (const [b, s] of e.slice(i + 1)) if (Math.min(r.right, s.right) - Math.max(r.left, s.left) > 1 && Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top) > 1) out.push(`${a}×${b}`) } return out })
+    ok(`${w}×${h}: 対戦の表示が重ならない`, !hit.length, hit.join(' ')); await q.context().close()
+  }
+  const s = await open({ viewport: { width: 900, height: 700 } }); ok('ひとり用の画面には、対戦のものが出ない', !(await s.evaluate(() => document.getElementById('clock') || document.getElementById('arena') || document.body.className))); await s.context().close()
+}
+
+/** 次に出てくるゼリーの表示 */
+async function next() {
+  const near = (a, b, d) => a.every((v, i) => Math.abs(v - b[i]) <= d)
+  for (const [w, h, touch, wide] of [[1440, 900, 0, 5], [700, 560, 0, 4], [390, 844, 1, 5], [844, 390, 1, 4], [360, 640, 1, 4]]) {
+    const name = `${w}×${h}`, p = await open({ viewport: { width: w, height: h }, ...(touch ? { isMobile: true, hasTouch: true } : {}) })
+    ok(`${name}: 最初の画面には出ない`, !(await p.isVisible('#next')) && await p.evaluate(() => window.toron.view.nextSize === 0))
+    if (wide === 5) await p.click('#wide label:has([value="5"])')
+    await p.click('#play'); await hold(p); await p.evaluate(() => { document.getElementById('score').textContent = '12,340'; const [b, a] = document.getElementById('gain').children; b.textContent = '+1,800'; a.textContent = '2れんさ 3面同時' }); await p.waitForTimeout(700)
+    // 描いたゼリーの、画面での範囲と形の番号。箱の回転や真上の視点でも、枠から出ず、ほかの物に隠れない
+    const look = () => p.evaluate(() => {
+      const t = window.toron, n = t.view.next, c = t.view.rig.cam, v = c.position.clone(), r = document.getElementById('next').getBoundingClientRect(), b = [9e9, 9e9, -9e9, -9e9]
+      for (let i = 0; i < n.pos.length; i += 3) { v.fromArray(n.pos, i).project(c); const x = (v.x + 1) / 2 * innerWidth, y = (1 - v.y) / 2 * innerHeight; b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y) }
+      return { b, 枠: [r.left, r.top, r.right, r.bottom], 濃さ: n.fade }
+    })
+    const seen = async () => { const { b } = await look(); return p.evaluate(async b => { const t = window.toron, gl = t.view.gl.getContext(), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, was = t.view.render.bind(t.view); const shot = on => new Promise(r => { t.view.render = (...a) => { const m = t.view.next?.mesh, k = t.nextCell; if (!on) t.view.nextSize = 0; was(...a); const x0 = Math.floor(b[0] / innerWidth * W), y0 = Math.floor((1 - b[3] / innerHeight) * H), w = Math.ceil((b[2] - b[0]) / innerWidth * W), h = Math.ceil((b[3] - b[1]) / innerHeight * H), q = new Uint8Array(w * h * 4); gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, q); t.view.render = was; r(q) } }); const A = await shot(true), B = await shot(false); let n = 0; for (let i = 0; i < A.length; i += 4) if (Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]) > 40) n++; await new Promise(r => setTimeout(r, 700)); return n / (A.length / 4) }, b) }
+    const inside = ({ b, 枠: f }) => b[0] >= f[0] - 2 && b[1] >= f[1] - 2 && b[2] <= f[2] + 2 && b[3] <= f[3] + 2, all = []
+    for (const s of ['line', 'corner', 'ell', 'zig', 'square']) { await p.evaluate(s => { window.toron.game.next = { shape: s, color: 1 } }, s); await p.waitForTimeout(450); const l = await look(); all.push([s, inside(l), l.b.map(Math.round).join()]) }
+    ok(`${name}: どの形も枠に収まる`, all.every(a => a[1]), JSON.stringify(all.filter(a => !a[1])))
+    const a = await look(); await p.click('[data-do=right]'); await p.waitForTimeout(900); const b = await look(), mid = q => [(q.b[0] + q.b[2]) / 2, (q.b[1] + q.b[3]) / 2]
+    ok(`${name}: 箱を回しても同じ場所に出る`, near(mid(a), mid(b), 4) && inside(b), JSON.stringify([mid(a), mid(b)]))
+    const flat = await seen(); await p.click('[data-do=top]'); await p.waitForTimeout(1000); const top = await look(), over = await seen()
+    ok(`${name}: 真上から見ても、箱に隠れず枠に収まる`, inside(top) && flat > 0.3 && over > 0.3, `${flat.toFixed(2)} ${over.toFixed(2)}`)
+    const hit = await p.evaluate(() => { const e = ['#score', '#gain', '.tools', '#dock', '#next'].map(s => [s, document.querySelector(s).getBoundingClientRect()]), n = e.pop()[1]; return e.filter(([, r]) => Math.min(r.right, n.right) - Math.max(r.left, n.left) > 1 && Math.min(r.bottom, n.bottom) - Math.max(r.top, n.top) > 1).map(v => v[0]) })
+    ok(`${name}: 点・加点・ボタンと重ならない`, !hit.length, hit.join(' '))
+    if (w === 1440) {
+      // 見せたとおりに出てくる
+      await p.click('[data-do=top]'); const list = []
+      for (let i = 0; i < 3; i++) { const told = await p.evaluate(() => ({ ...window.toron.game.next })), n = await p.evaluate(() => window.toron.game.drops); await p.keyboard.press('Space'); await p.waitForFunction(n => window.toron.game.drops > n && window.toron.game.phase === 'hold', n, { timeout: 9000 }); await p.waitForTimeout(100); list.push(await p.evaluate(t => { const g = window.toron.game, v = window.toron.view.next.body; return g.piece.shape === t.shape && g.piece.color === t.color && v.color === g.next.color && window.toron.view.next.body.cells.length > 1 }, told)) }
+      ok('見せたとおりの形と色が、次に出てくる', list.every(Boolean), String(list))
+      await p.keyboard.press('Escape'); await p.waitForTimeout(150); ok('止めている間は引っ込む', !(await p.isVisible('#next')) && await p.evaluate(() => !window.toron.view.next.mesh.visible)); await p.keyboard.press('Escape'); await p.waitForTimeout(700)
+      ok('続けると戻る', await p.isVisible('#next') && (await look()).濃さ === 1)
+      const slots = await p.evaluate(() => { const v = window.toron.view, n = v.freeSlots.length; for (let i = 0; i < 40; i++) v.setNext([[0, 0, 0], [1, 0, 0]], i % 6); v.setQuality('low'); const m = v.freeSlots.length; v.setQuality('high'); return [n, m, v.freeSlots.length] }); await p.waitForTimeout(300)
+      ok('何度替えても、画質を変えても、入れ物は一つしか使わない', new Set(slots).size === 1, String(slots))
+      await p.keyboard.press('Escape'); await p.click('#home'); await p.waitForTimeout(200); ok('最初の画面へ戻ると消える', !(await p.isVisible('#next')) && await p.evaluate(() => window.toron.view.next === null))
+    }
+    await p.context().close()
+  }
+}
+
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, next, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['next'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

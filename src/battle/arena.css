@@ -1,0 +1,44 @@
+/* 対戦の試作(?battle)だけで読み込む */
+#clock, #rival { display: none; position: fixed; z-index: 2; pointer-events: none; }
+.duel #clock { display: block; left: 50%; transform: translateX(-50%); top: max(14px, env(safe-area-inset-top)); text-align: center; }
+#clock b { font-size: 32px; line-height: 48px; }
+#clock .soon { color: #b3264a; }
+.due { display: flex; justify-content: center; align-items: center; gap: 5px; min-height: 18px; }
+.due i { width: 18px; height: 18px; border-radius: 5px; background: #f7f3fb; box-shadow: inset 0 0 0 2px rgba(58, 40, 86, .5); animation: due .35s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes due { from { transform: translateY(-14px) scale(.6); opacity: 0; } }
+.duel #rival { display: block; right: max(24px, env(safe-area-inset-right)); top: 96px; width: 200px; }
+#rival > p:first-child { display: flex; justify-content: space-between; align-items: baseline; }
+#rival b { font-size: 24px; }
+#rival canvas { display: block; width: 100%; height: 230px; }
+.duel #say { top: calc(max(14px, env(safe-area-inset-top)) + 76px); }
+/* 持ち時間は、落とすボタンの色が左から引いていくことで示す */
+.duel #dock [data-do=drop] { background: linear-gradient(90deg, var(--jelly) var(--left, 100%), color-mix(in srgb, var(--jelly) 42%, #fff) var(--left, 100%)); }
+.duel #dock.bad [data-do=drop] { background: linear-gradient(90deg, #b9adc9 var(--left, 100%), #ddd6e6 var(--left, 100%)); }
+body:has(#paused.open) :is(#clock, #rival), body:has(#over.open) :is(#clock, #rival) { visibility: hidden; }
+
+#arena { display: none; position: fixed; z-index: 4; right: 24px; bottom: 24px; width: 216px; font-size: 14px; }
+.arena #arena { display: block; }
+#arena label { display: flex; justify-content: space-between; align-items: center; min-height: 34px; }
+#arena select { background: rgba(255, 255, 255, .6); border: 0; border-radius: 8px; min-height: 30px; padding: 0 6px; }
+#arena div { display: flex; gap: 8px; margin-top: 8px; }
+#arena button { flex: 1; min-height: 40px; border-radius: 10px; background: rgba(255, 255, 255, .6); }
+body:not(.duel) #arena div { display: none; }
+
+@media (max-width: 1100px) { .duel #arena { display: none; } }
+@media (max-width: 900px) and (max-aspect-ratio: 6/5) {
+  /* 点の桁が増えてもぶつからないよう、残り時間は一段下げる */
+  .duel #clock { top: calc(max(14px, env(safe-area-inset-top)) + 70px); } #clock b { display: block; width: fit-content; margin-inline: auto; font-size: 26px; line-height: 40px; }
+  #clock .due { gap: 4px; } #clock .due i { width: 14px; height: 14px; border-radius: 4px; }
+  .duel #gain { max-width: 120px; white-space: normal; }
+  .duel #say { top: calc(max(14px, env(safe-area-inset-top)) + 136px); }
+  .duel #rival { right: 14px; top: calc(max(14px, env(safe-area-inset-top)) + 48px); width: 92px; }
+  #rival > p:first-child span { display: none; } #rival > p:first-child { justify-content: flex-end; }
+  #rival b { font-size: 18px; line-height: 1.2; } #rival canvas { height: 100px; }
+  #rival .due { justify-content: flex-end; min-height: 12px; gap: 3px; } #rival .due i { width: 12px; height: 12px; border-radius: 4px; }
+  #arena { top: 14px; bottom: auto; right: 14px; }
+}
+@media (max-height: 480px) and (min-aspect-ratio: 6/5) {
+  .duel #rival { top: 62px; width: 130px; } #rival canvas { height: 140px; }
+  #clock b { font-size: 26px; line-height: 36px; }
+  #arena { bottom: 8px; } #arena label { min-height: 30px; }
+}
