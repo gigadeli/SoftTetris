@@ -5,13 +5,15 @@ const BEAT = 2000, SILENT = 6000
 
 /**
  * 部屋との一本のつながり。切れたら、閉じるまでつなぎ直し続ける。
- * つながるたびに hello を送る。切れている間の send は捨てるので、大事な中身は呼ぶ側が送り直す
+ * つながるたびに hello を送り、部屋から返事が来たら、つながったとみなす。切れている間の send は捨てるので、大事な中身は呼ぶ側が送り直す
  */
 export class Link {
   private ws: WebSocket | null = null
   private closed = false
   private tries = 0
   private heardAt = 0
+  /** 名乗りに、部屋から返事が来たか。合図が返るだけでは、席に着けたとは限らない */
+  private seated = false
   private again = 0
   private readonly beat: number
   private readonly offline = (): void => { const ws = this.ws; if (ws) { this.drop(); ws.close() } }
@@ -38,14 +40,15 @@ export class Link {
 
   private open(): void {
     const ws = (this.ws = new WebSocket(this.url))
-    this.heardAt = performance.now()
-    ws.onopen = () => { if (this.ws !== ws) return; this.heardAt = performance.now(); ws.send(JSON.stringify(this.hello())); this.state(true) }
+    this.heardAt = performance.now(); this.seated = false
+    ws.onopen = () => { if (this.ws !== ws) return; this.heardAt = performance.now(); ws.send(JSON.stringify(this.hello())) }
     ws.onmessage = e => {
       if (this.ws !== ws) return
+      if (e.data === PONG) { if (this.seated) this.heardAt = performance.now(); return }
       this.heardAt = performance.now(); this.tries = 0
-      if (e.data === PONG) return
       let m: Down
       try { m = JSON.parse(String(e.data)) as Down } catch { return }
+      if (!this.seated) { this.seated = true; this.state(true) }
       this.heard(m)
     }
     ws.onclose = e => {
