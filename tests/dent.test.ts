@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { TOY, type ToyCase } from '../src/app/toy'
 import { SoftBody } from '../src/physics/body'
 import { World } from '../src/physics/world'
-import { Dents, MAX_DENTS, sinkAt } from '../src/render/dents'
+import { Dents, sinkAt } from '../src/render/dents'
 import { LOOK } from '../src/tuning'
 
 type V = [number, number, number]
@@ -64,7 +64,7 @@ describe('受けのくぼみ', () => {
     // 16列に3段。支えの組は32で上限を超える
     for (let y = 0, id = 1; y < 3; y++) for (let x = 0; x < 4; x++) for (let z = 0; z < 4; z++) bodies.push(new SoftBody(id++, [[x, y, z]], 0))
     for (let i = 0; i < 60; i++) d.update(1 / 60, bodies)
-    expect(d.count).toBe(MAX_DENTS)
+    expect(d.count).toBe(24)
     let last = [...grid(0.5, 3)].map(p => sinkAt(d, p)[1]), jump = 0
     for (let i = 0; i < 40; i++) {
       // 選に漏れていた組が押され、順位の先頭へ上がる

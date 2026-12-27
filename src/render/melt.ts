@@ -1,6 +1,6 @@
 import { curve } from '../curve'
 export { curve }
-import type { V3 } from '../game/types'
+import { CELLS, colOf, rowOf, WIDE, type V3 } from '../game/types'
 import type { SoftBody } from '../physics/body'
 import { ISO, step5, type Surface } from '../physics/shape'
 import type { Skin } from '../physics/skin'
@@ -98,9 +98,9 @@ class Sheet {
   readonly tall: number
 
   constructor(readonly y0: number, readonly y1: number, readonly params: readonly number[], plan: Plan, first: number, eye: readonly [number, number], few: Few) {
-    const N = params.length - 1, n = (this.n = N * 4 + 1), all = n * n
+    const N = params.length - 1, n = (this.n = N * WIDE + 1), all = n * n
     this.tall = y1 - y0
-    this.X = Float64Array.from({ length: n }, (_, i) => (i === n - 1 ? 4 : Math.floor(i / N) + params[i % N]!))
+    this.X = Float64Array.from({ length: n }, (_, i) => (i === n - 1 ? WIDE : Math.floor(i / N) + params[i % N]!))
     this.near = Uint8Array.from({ length: 513 }, (_, q) => { let b = 0; for (let i = 1; i <= N; i++) if (Math.abs(params[i]! - q / 512) < Math.abs(params[b]! - q / 512)) b = i; return b })
     const make = () => new Float64Array(all), slim = () => new Float32Array(all)
     this.sag = make(); this.lag = make(); this.wall = make(); this.pull = make(); this.vale = make(); this.open = make(); this.load = make()
@@ -115,10 +115,10 @@ class Sheet {
     for (const [body, { cells }] of plan.left.entries()) {
       const bed = cells.filter(c => c[1] === y0 - 1)
       if (bed.length) beds.push(bed)
-      for (const c of bed) under.set(c[2] * 4 + c[0], body)
-      for (const c of cells) if (c[1] === y1) over.set(c[2] * 4 + c[0], body)
+      for (const c of bed) under.set(c[2] * WIDE + c[0], body)
+      for (const c of cells) if (c[1] === y1) over.set(c[2] * WIDE + c[0], body)
     }
-    const firm = (x: number, z: number) => y0 === 0 || under.has(z * 4 + x)
+    const firm = (x: number, z: number) => y0 === 0 || under.has(z * WIDE + x)
     this.drape(beds, firm, first)
     this.pick(plan, firm, over, first, eye, few)
     this.swirl = new Swirl(first)
@@ -126,12 +126,12 @@ class Sheet {
     this.mound(plan)
 
     // 残液が載る面。液膜は、溶けきるまでにこの形へ寄る
-    const free = Uint8Array.from({ length: 16 }, (_, c) => (firm(c & 3, c >> 2) ? 1 : 0))
+    const free = Uint8Array.from({ length: CELLS }, (_, c) => (firm(colOf(c), rowOf(c)) ? 1 : 0))
     this.lay = () => new Bed(few.pool, y0 ? beds : null)
     this.field = new Field(few.pool)
     this.field.bound(free)
-    const who = new Int8Array(16 * (y1 - y0)).fill(-1)
-    plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] >= y0 && c[1] < y1) who[(c[1] - y0) * 16 + c[2] * 4 + c[0]] = i })
+    const who = new Int8Array(CELLS * (y1 - y0)).fill(-1)
+    plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] >= y0 && c[1] < y1) who[(c[1] - y0) * CELLS + c[2] * WIDE + c[0]] = i })
     this.start = { who, color: plan.gone.map(g => g.color), free, seed: first, grains: few.grains }
   }
   /** 液の粒の動き。解放までは外から何も受けないので、先に全部計算しておける */
@@ -146,22 +146,22 @@ class Sheet {
   at(ix: number, iz: number): number { return iz * this.n + ix }
   /** 座標に最も近い格子の番号。面の頂点は必ず格子の上にある */
   index(x: number): number {
-    const c = Math.min(3, Math.max(0, Math.floor(x + 1e-5)))
+    const c = Math.min(WIDE - 1, Math.max(0, Math.floor(x + 1e-5)))
     return c * (this.params.length - 1) + this.near[Math.min(512, Math.max(0, Math.round((x - c) * 512)))]!
   }
 
   /** 支えの丸い肩、壁との溝、下が空いたマスへの垂れ方 */
   private drape(beds: readonly (readonly V3[])[], firm: (x: number, z: number) => boolean, seed: number): void {
-    const { n, X, sag } = this
+    const { n, X, sag } = this, W = WIDE
     if (this.y0 === 0) return
-    const floor = new Float64Array(n * n).fill(-9), solid: number[] = [], hole = new Uint8Array(16)
-    for (let c = 0; c < 16; c++) if (firm(c % 4, c >> 2)) solid.push(c); else hole[c] = 1
+    const floor = new Float64Array(n * n).fill(-9), solid: number[] = [], hole = new Uint8Array(CELLS)
+    for (let c = 0; c < CELLS; c++) if (firm(colOf(c), rowOf(c))) solid.push(c); else hole[c] = 1
     // 支えの丸みは縦横の積なので、軸ごとに先に求める
-    const S = new Float64Array(n * 4), a0 = new Uint8Array(n), a1 = new Uint8Array(n)
+    const S = new Float64Array(n * WIDE), a0 = new Uint8Array(n), a1 = new Uint8Array(n)
     for (let i = 0; i < n; i++) {
       const v = X[i]!
-      for (let c = 0; c < 4; c++) S[i * 4 + c] = step5(v - c) - step5(v - c - 1)
-      a1[i] = Math.min(3, Math.floor(v)); a0[i] = v === a1[i] && v > 0 ? a1[i]! - 1 : a1[i]!
+      for (let c = 0; c < W; c++) S[i * W + c] = step5(v - c) - step5(v - c - 1)
+      a1[i] = Math.min(WIDE - 1, Math.floor(v)); a0[i] = v === a1[i] && v > 0 ? a1[i]! - 1 : a1[i]!
     }
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       const x = X[ix]!, z = X[iz]!, o = iz * n + ix
@@ -169,23 +169,23 @@ class Sheet {
       let a = 0
       for (const bed of beds) {
         let s = 0
-        for (const c of bed) s += S[ix * 4 + c[0]]! * S[iz * 4 + c[2]]!
+        for (const c of bed) s += S[ix * W + c[0]]! * S[iz * W + c[2]]!
         a = Math.max(a, s)
       }
       if (a > ISO + 1e-3) floor[o] = shoulder(1 - ISO / a)
       let open = false
-      for (let cx = a0[ix]!; cx <= a1[ix]!; cx++) for (let cz = a0[iz]!; cz <= a1[iz]!; cz++) if (hole[cz * 4 + cx]) open = true
+      for (let cx = a0[ix]!; cx <= a1[ix]!; cx++) for (let cz = a0[iz]!; cz <= a1[iz]!; cz++) if (hole[cz * W + cx]) open = true
       if (open) {
         // すき間の縁から離れるほど深く垂れる
         let d = 81
-        for (const c of solid) { const cx = c % 4, cz = c >> 2, p = Math.max(cx - x, x - cx - 1, 0), q = Math.max(cz - z, z - cz - 1, 0); d = Math.min(d, p * p + q * q) }
+        for (const c of solid) { const cx = c % W, cz = (c / W) | 0, p = Math.max(cx - x, x - cx - 1, 0), q = Math.max(cz - z, z - cz - 1, 0); d = Math.min(d, p * p + q * q) }
         this.open[o] = ease(0, 0.5, Math.sqrt(d))
         sag[o] = -MELT.droop * (0.3 + 0.7 * this.open[o]!)
       } else if (ix === 0 || iz === 0 || ix === n - 1 || iz === n - 1) {
         // 壁ぎわは、場所ごとに長さの違う舌になって垂れる
-        const s = iz === 0 ? x : ix === n - 1 ? 4 + z : iz === n - 1 ? 12 - x : 16 - z
+        const s = iz === 0 ? x : ix === n - 1 ? WIDE + z : iz === n - 1 ? 3 * WIDE - x : 4 * WIDE - z
         const tongue = Math.pow(0.5 + 0.5 * Math.sin(s * 5.6 + 1.5 * Math.sin(s * 1.57 + seed)), 1.6)
-        const corner = ease(0.05, 0.7, Math.hypot(Math.min(x, 4 - x), Math.min(z, 4 - z)))
+        const corner = ease(0.05, 0.7, Math.hypot(Math.min(x, WIDE - x), Math.min(z, WIDE - z)))
         sag[o] = -MELT.droop * (0.25 + 0.75 * tongue * corner)
       } else sag[o] = Math.max(-0.1, floor[o]!)
     }
@@ -211,24 +211,24 @@ class Sheet {
     const region = new Map<string, number>()
     plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] >= this.y0 && c[1] < this.y1) region.set(c.join(), i) })
     const foot = (x: number, z: number): Foot => ({ x, z, ix: this.index(x), iz: this.index(z) })
-    const facing = (x: number, z: number) => (x - 2) * eye[0] + (z - 2) * eye[1]
+    const facing = (x: number, z: number) => (x - WIDE / 2) * eye[0] + (z - WIDE / 2) * eye[1]
     const wobble = (k: number) => Math.sin(seed * 12.9898 + k * 78.233) * 0.5
 
     // 糸: 塊の縁のうち、見る側に開いたマスの、縁寄り
     const spots: { x: number; z: number; ox: number; oz: number; body: number; score: number }[] = []
     for (const [k, body] of over) {
-      const x = k % 4, z = Math.floor(k / 4)
+      const x = colOf(k), z = rowOf(k)
       let ox = 0, oz = 0, seen = 0
       for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
         const face = a * eye[0] + b * eye[1], nx = x + a, nz = z + b
-        if (face > 0.2 && !(nx >= 0 && nz >= 0 && nx < 4 && nz < 4 && over.has(nz * 4 + nx))) { ox += a * 0.2; oz += b * 0.2; seen += face }
+        if (face > 0.2 && !(nx >= 0 && nz >= 0 && nx < WIDE && nz < WIDE && over.has(nz * WIDE + nx))) { ox += a * 0.2; oz += b * 0.2; seen += face }
       }
       spots.push({ x: x + 0.5 + ox, z: z + 0.5 + oz, ox: ox + wobble(k) * 0.08, oz: oz + wobble(k + 7) * 0.08, body, score: seen + facing(x + 0.5, z + 0.5) * 0.15 })
     }
     spots.sort((a, b) => b.score - a.score)
     const taken: typeof spots = []
     // まず塊ごとに1本、余れば離れた所へもう1本。足元が空いた糸は先に雫が下がるので、雫の残りがあるときだけ選ぶ
-    const airy = (s: { x: number; z: number }) => !firm(Math.min(3, Math.floor(s.x)), Math.min(3, Math.floor(s.z)))
+    const airy = (s: { x: number; z: number }) => !firm(Math.min(WIDE - 1, Math.floor(s.x)), Math.min(WIDE - 1, Math.floor(s.z)))
     for (const again of [false, true]) for (const s of spots) {
       if (taken.length >= few.strings) break
       if (airy(s) && taken.filter(airy).length >= few.drips) continue
@@ -236,7 +236,7 @@ class Sheet {
       taken.push(s)
     }
     taken.forEach((s, i) => {
-      const f = foot(s.x, s.z), cx = Math.min(3, Math.floor(s.x)), cz = Math.min(3, Math.floor(s.z))
+      const f = foot(s.x, s.z), cx = Math.min(WIDE - 1, Math.floor(s.x)), cz = Math.min(WIDE - 1, Math.floor(s.z))
       this.strands.push({ ...f, ox: s.ox, oz: s.oz, snap: mix(MELT.snap[0], MELT.snap[1], taken.length > 1 ? i / (taken.length - 1) : 0.4), region: region.get([cx, this.y1 - 1, cz].join())!, hang: null })
     })
 
@@ -244,7 +244,7 @@ class Sheet {
     const cells = new Map<string, number>()
     for (const [body, { cells: cs }] of plan.left.entries()) for (const c of cs) cells.set(c.join(), body)
     const holes: { x: number; z: number; y: number; body: number }[] = []
-    if (this.y0 > 0) for (let z = 0; z < 4; z++) for (let x = 0; x < 4; x++) {
+    if (this.y0 > 0) for (let z = 0; z < WIDE; z++) for (let x = 0; x < WIDE; x++) {
       if (firm(x, z)) continue
       let y = this.y0 - 1
       while (y > 0 && !cells.has([x, y - 1, z].join())) y--
@@ -256,7 +256,7 @@ class Sheet {
     })
     // 糸の足元が空いていれば、先に雫がぶら下がる。糸が切れたら一緒に落ちる
     for (const s of this.strands) {
-      const h = holes.find(h => h.x === Math.min(3, Math.floor(s.x)) && h.z === Math.min(3, Math.floor(s.z)))
+      const h = holes.find(h => h.x === Math.min(WIDE - 1, Math.floor(s.x)) && h.z === Math.min(WIDE - 1, Math.floor(s.z)))
       if (h) this.drips.push((s.hang = fall(h, s.x, s.z, s.snap)))
     }
     holes.sort((a, b) => facing(b.x, b.z) - facing(a.x, a.z))
@@ -271,24 +271,24 @@ class Sheet {
 
   /** 場所ごとに決まっていて動かないむら */
   private grain(seed: number, over: Map<number, number>): void {
-    const { n, X, swirl } = this
+    const { n, X, swirl } = this, W = WIDE, load = [...over.keys()].map(c => [colOf(c), rowOf(c)] as const)
     const p = (k: number) => (seed * 2.399 + k * 1.71) % 6.283, [p0, p1] = [p(0), p(1)]
     // 渦に沿った移動は粗い格子で追い、間を補う
-    const m = 25, D = [0, 1, 2, 3].map(() => new Float32Array(m * m)), o4 = [0, 0, 0, 0]
-    for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) { swirl.path((i * 4) / (m - 1), (j * 4) / (m - 1), o4); for (let k = 0; k < 4; k++) D[k]![j * m + i] = o4[k]! }
+    const m = 6 * WIDE + 1, D = [0, 1, 2, 3].map(() => new Float32Array(m * m)), o4 = [0, 0, 0, 0]
+    for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) { swirl.path((i * WIDE) / (m - 1), (j * WIDE) / (m - 1), o4); for (let k = 0; k < 4; k++) D[k]![j * m + i] = o4[k]! }
     const read = (a: Float32Array, x: number, z: number): number => {
-      const u = Math.min(m - 1.001, (x * (m - 1)) / 4), v = Math.min(m - 1.001, (z * (m - 1)) / 4), i = Math.floor(u), j = Math.floor(v), o = j * m + i
+      const u = Math.min(m - 1.001, (x * (m - 1)) / W), v = Math.min(m - 1.001, (z * (m - 1)) / W), i = Math.floor(u), j = Math.floor(v), o = j * m + i
       return mix(mix(a[o]!, a[o + 1]!, u - i), mix(a[o + m]!, a[o + m + 1]!, u - i), v - j)
     }
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       const o = this.at(ix, iz), x = X[ix]!, z = X[iz]!
       this.ux[o] = read(D[0]!, x, z); this.uz[o] = read(D[1]!, x, z); this.wx[o] = read(D[2]!, x, z); this.wz[o] = read(D[3]!, x, z)
-      this.wall[o] = 1 - ease(0.05, 0.5, Math.min(x, z, 4 - x, 4 - z))
+      this.wall[o] = 1 - ease(0.05, 0.5, Math.min(x, z, WIDE - x, WIDE - z))
       this.inX[o] = inward(x); this.inZ[o] = inward(z)
       // 四隅は、縦横どちらの壁にも近い所だけを斜めに引いて丸める
-      const nook = Math.abs(nearWall(x) * nearWall(z)); this.nookX[o] = nook * Math.sign(2 - x); this.nookZ[o] = nook * Math.sign(2 - z)
+      const nook = Math.abs(nearWall(x) * nearWall(z)); this.nookX[o] = nook * Math.sign(WIDE / 2 - x); this.nookZ[o] = nook * Math.sign(WIDE / 2 - z)
       let d = 9
-      for (const c of over.keys()) d = Math.min(d, Math.hypot(Math.max((c & 3) - x, x - (c & 3) - 1, 0), Math.max((c >> 2) - z, z - (c >> 2) - 1, 0)))
+      for (const [cx, cz] of load) d = Math.min(d, Math.hypot(Math.max(cx - x, x - cx - 1, 0), Math.max(cz - z, z - cz - 1, 0)))
       this.load[o] = 1 - ease(0, 0.7, d)
       // 荷重のかかった肩と、空いた側の縁から先に崩れる
       const v = 0.5 + 0.25 * (Math.sin(1.9 * x + 1.1 * z + p0) + Math.sin(-1.2 * x + 2.3 * z + p1))
@@ -301,19 +301,19 @@ class Sheet {
 
   private mound(plan: Plan): void {
     const { n, X } = this, id = new Map<number, number>()
-    plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] === this.y1 - 1) id.set(c[2] * 4 + c[0], i) })
+    plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] === this.y1 - 1) id.set(c[2] * WIDE + c[0], i) })
     // 隣り合うマスの色が違う辺を集め、そこからの近さで浅い谷にする
     const lines: { x0: number; z0: number; x1: number; z1: number }[] = []
-    for (let z = 0; z < 4; z++) for (let x = 0; x < 4; x++) {
-      const a = id.get(z * 4 + x)
-      if (x < 3 && id.get(z * 4 + x + 1) !== a) lines.push({ x0: x + 1, z0: z, x1: x + 1, z1: z + 1 })
-      if (z < 3 && id.get(z * 4 + 4 + x) !== a) lines.push({ x0: x, z0: z + 1, x1: x + 1, z1: z + 1 })
+    for (let z = 0; z < WIDE; z++) for (let x = 0; x < WIDE; x++) {
+      const a = id.get(z * WIDE + x)
+      if (x < WIDE - 1 && id.get(z * WIDE + x + 1) !== a) lines.push({ x0: x + 1, z0: z, x1: x + 1, z1: z + 1 })
+      if (z < WIDE - 1 && id.get(z * WIDE + WIDE + x) !== a) lines.push({ x0: x, z0: z + 1, x1: x + 1, z1: z + 1 })
     }
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       const x = X[ix]!, z = X[iz]!
       let d2 = 9
       for (const q of lines) { const a = Math.max(q.x0 - x, x - q.x1, 0), b = Math.max(q.z0 - z, z - q.z1, 0); d2 = Math.min(d2, a * a + b * b) }
-      const side = Math.min(x, z, 4 - x, 4 - z)
+      const side = Math.min(x, z, WIDE - x, WIDE - z)
       this.vale[this.at(ix, iz)] = Math.min(1.2, Math.exp(-d2 / 0.34 ** 2) + 0.9 * Math.exp(-((side / 0.32) ** 2)))
     }
   }
@@ -395,7 +395,7 @@ class Sheet {
 
   /** 溶ける前の点を、いまの液膜の中へ移す。光の計算の粒と気泡に使う */
   carry(x: number, y: number, z: number, out: number[]): void {
-    const o = this.at(this.index(Math.min(4, Math.max(0, x))), this.index(Math.min(4, Math.max(0, z)))), v = Math.min(1, Math.max(0, (y - this.y0) / this.tall)), h = this.top[o]! - this.bot[o]!
+    const o = this.at(this.index(Math.min(WIDE, Math.max(0, x))), this.index(Math.min(WIDE, Math.max(0, z)))), v = Math.min(1, Math.max(0, (y - this.y0) / this.tall)), h = this.top[o]! - this.bot[o]!
     this.fold(o, v, FOLD)
     out[0] = x + this.sideX(o, FOLD); out[1] = this.y0 + this.bot[o]! + FOLD[0]! * h; out[2] = z + this.sideZ(o, FOLD)
     out[3] = this.wet[o]! > 0 ? h / this.tall : 0
@@ -404,9 +404,9 @@ class Sheet {
 const FOLD = new Float64Array(COLS)
 /** 高さごとの、角と溝のほどけ具合。[早い所, 壁ぎわ, 揺れの収まり] を断片の頂点へ配る */
 const EASED = new Float64Array((BINS + 1) * 3)
-const nearWall = (v: number): number => 1 - ease(0, 0.6, Math.min(v, 4 - v))
+const nearWall = (v: number): number => 1 - ease(0, 0.6, Math.min(v, WIDE - v))
 /** 両側の壁から内へ向かう向き。角の丸みは形のまま寄せ、そこから中ほどへ滑らかに0になる。面は折り重ならない */
-const inward = (v: number): number => (1 - ease(0.3, 1.7, v)) - (1 - ease(0.3, 1.7, 4 - v))
+const inward = (v: number): number => (1 - ease(0.3, 1.7, v)) - (1 - ease(0.3, 1.7, WIDE - v))
 /** 液膜が渦に沿って動く道のりの割合 */
 const churn = (t: number): number => ease(3, FILM_END + 4, t)
 /** 乾き始めを遅らせる濃さの下駄。渡す時刻に0になる */
@@ -421,7 +421,7 @@ class Swirl {
   private waves: { kx: number; kz: number; a: number }[]
   constructor(seed: number) {
     this.waves = ([[2, 2, 0.75, 4], [3, 2, 0.5, 5], [2, 4, 0.4, 6], [5, 3, 0.25, 7]] as const).map(([i, j, a, f]) => {
-      const kx = (i * Math.PI) / 4, kz = (j * Math.PI) / 4
+      const kx = (i * Math.PI) / WIDE, kz = (j * Math.PI) / WIDE
       return { kx, kz, a: (Math.cos(seed * 2.399 + f * 1.71) >= 0 ? a : -a) / Math.max(kx, kz) }
     })
   }
@@ -464,15 +464,15 @@ export class Gather {
   private readonly walk: (t: number) => void
 
   constructor({ who, color, free, seed, grains, swirl, strands, drips }: Start) {
-    const s = new Swarm(), side = grains > 9 ? 4 : 3, rows = Math.max(1, Math.round(grains / side)), floors = who.length / 16
+    const s = new Swarm(), side = grains > 9 ? 4 : 3, rows = Math.max(1, Math.round(grains / side)), floors = who.length / CELLS
     const ox: number[] = [], oz: number[] = [], D: number[][] = [], cargo: number[] = [], taken = drips.map(() => 0)
-    for (let c = 0; c < 16; c++) for (let i = 0; i < side * rows; i++) {
+    for (let c = 0; c < CELLS; c++) for (let i = 0; i < side * rows; i++) {
       const k = c * 31 + i, u = (i % side + 0.5 + (jitter(k, seed) - 0.5) * 0.8) / side, v = ((i / side | 0) + 0.5 + (jitter(k + 500, seed) - 0.5) * 0.8) / rows
-      const x = (c & 3) + u, z = (c >> 2) + v
+      const x = colOf(c) + u, z = rowOf(c) + v
       // 二層が重なる所では、上の色をいくらか多く残す
       let y = floors - 1
       while (y > 0 && jitter(k + 900, seed + y) < 0.42) y--
-      const id = who[y * 16 + c]!, j = s.add(x, z, 0, color[id < 0 ? 0 : id]!, mix(RESIDUE.grain[0], RESIDUE.grain[1], jitter(k + 1300, seed)), 1, 0)
+      const id = who[y * CELLS + c]!, j = s.add(x, z, 0, color[id < 0 ? 0 : id]!, mix(RESIDUE.grain[0], RESIDUE.grain[1], jitter(k + 1300, seed)), 1, 0)
       if (j < 0) break
       ox.push(x); oz.push(z)
       const d = [0, 0, 0, 0]; swirl.path(x, z, d); D.push(d)
@@ -486,13 +486,14 @@ export class Gather {
     this.x = new Float32Array(T * n); this.z = new Float32Array(T * n); this.a = new Float32Array(T * n)
 
     // 寄り集まる先。糸が戻る所には必ず置き、残りは間隔も大きさもばらつかせる
+    const many = Math.round((7 * CELLS) / 16), span = WIDE - 0.9
     const wells: { x: number; z: number; r: number }[] = strands.filter(q => free[cellOf(q.x, q.z)]).map(q => ({ x: q.x, z: q.z, r: 0.95 }))
-    for (let k = 0; k < 60 && wells.length < 7; k++) {
-      const x = 0.45 + 3.1 * jitter(k, seed + 3), z = 0.45 + 3.1 * jitter(k + 70, seed + 5), r = 0.55 + 0.6 * jitter(k + 140, seed)
+    for (let k = 0; k < (60 * CELLS) / 16 && wells.length < many; k++) {
+      const x = 0.45 + span * jitter(k, seed + 3), z = 0.45 + span * jitter(k + 70, seed + 5), r = 0.55 + 0.6 * jitter(k + 140, seed)
       if (free[cellOf(x, z)] && wells.every(q => Math.hypot(q.x - x, q.z - z) > (q.r + r) * 0.62)) wells.push({ x, z, r })
     }
-    const solid = [...free.keys()].filter(c => free[c])
-    const g: Ground = { firm: free, solid: new Float32Array(16), exit: new Int8Array(16).fill(-1), link: new Float32Array(256).fill(1) }
+    const solid = [...free.keys()].filter(c => free[c]).map(c => [colOf(c), rowOf(c)] as const)
+    const g: Ground = { firm: free, solid: new Float32Array(CELLS), exit: new Int8Array(CELLS).fill(-1), link: new Float32Array(CELLS * CELLS).fill(1) }
     const mood = { ...RESIDUE.mood }
     this.walk = t => {
       this.x.set(s.x.subarray(0, n), t * n); this.z.set(s.z.subarray(0, n), t * n); this.a.set(s.amp.subarray(0, n), t * n)
@@ -514,8 +515,8 @@ export class Gather {
         if (!free[cellOf(x, z)]) {
           // 支えのない所の液は、いちばん近い縁へ引き戻される
           let far = 9, hx = 0, hz = 0
-          for (const c of solid) {
-            const px = Math.min((c & 3) + 0.88, Math.max((c & 3) + 0.12, x)), pz = Math.min((c >> 2) + 0.88, Math.max((c >> 2) + 0.12, z)), l = Math.hypot(px - x, pz - z)
+          for (const [cx, cz] of solid) {
+            const px = Math.min(cx + 0.88, Math.max(cx + 0.12, x)), pz = Math.min(cz + 0.88, Math.max(cz + 0.12, z)), l = Math.hypot(px - x, pz - z)
             if (l < far) { far = l; hx = px - x; hz = pz - z }
           }
           const k = far < 9 ? 26 * on : 0; fx += hx * k; fz += hz * k
@@ -669,13 +670,13 @@ export class Draft {
       world(shape, k, s); world(raw, k, q)
       const x = q[0]!, z = q[2]!
       node[v] = sheet.at(sheet.index(x), sheet.index(z))
-      const up = (q[1]! - sheet.y0) / sheet.tall, side = Math.min(x, z, 4 - x, 4 - z)
+      const up = (q[1]! - sheet.y0) / sheet.tall, side = Math.min(x, z, WIDE - x, WIDE - z)
       rise[v] = up
       top[v] = up > 1 - 1e-4 ? 1 - ease(0.35, 0, side) : 0
       // 色の境目は先に溝を埋めてつなぎ、壁ぎわの上の角の丸みは液になってから壁に沿う
       snug[v] = 1 - ease(0.34, 0.04, side) * mix(0.3, 0.72, ease(0.1, 0.7, up))
-      if (x < 1e-4) q[0] = -0.008; else if (x > 4 - 1e-4) q[0] = 4.008
-      if (z < 1e-4) q[2] = -0.008; else if (z > 4 - 1e-4) q[2] = 4.008
+      if (x < 1e-4) q[0] = -0.008; else if (x > WIDE - 1e-4) q[0] = WIDE + 0.008
+      if (z < 1e-4) q[2] = -0.008; else if (z > WIDE - 1e-4) q[2] = WIDE + 0.008
       for (let a = 0; a < 3; a++) { still[k + a] = s[a]!; fill[k + a] = q[a]! - s[a]! }
     }
     const [index, outer] = split(fine?.index ?? surf.index, raw, world, sheet)
@@ -692,7 +693,7 @@ function split(index: Uint32Array, raw: Float32Array, world: (src: Float32Array,
   for (let i = 0; i < index.length; i += 3) {
     for (let k = 0; k < 3; k++) world(raw, index[i + k]! * 3, P[k]!)
     const [a, b, c] = P, inner = [0, 1, 2].some(e => {
-      const v = a[e]!, lo = e === 1 ? y0 : 0, hi = e === 1 ? y1 : 4
+      const v = a[e]!, lo = e === 1 ? y0 : 0, hi = e === 1 ? y1 : WIDE
       return Math.abs(b[e]! - v) < 1e-3 && Math.abs(c[e]! - v) < 1e-3 && v > lo + 0.01 && v < hi - 0.01
     })
     const at = inner ? (tail -= 3) : (head += 3) - 3

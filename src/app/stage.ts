@@ -1,6 +1,6 @@
 import type { Game, GameEvent, Piece } from '../game/game'
 import { SHAPES } from '../game/shapes'
-import { cellKey, type BlobId, type V3 } from '../game/types'
+import { cellKey, setWide, WIDE, type BlobId, type V3, type Wide } from '../game/types'
 import { SoftBody, matToQuat } from '../physics/body'
 import { blended, Bonds, centre } from '../physics/bonds'
 import type { Spot } from '../audio/idle'
@@ -23,9 +23,23 @@ export class Stage {
 
   constructor(private view: JellyRenderer) {
     view.bonds = this.bonds
-    // よく出る形を開始画面のうちに一つずつ用意し、出現時の引っかかりを避ける
-    for (const s of Object.values(SHAPES)) this.shapes.push(() => view.prepare(s))
-    this.shapes.push(() => { this.shapes.push(...(view.rehearse() ?? [])) })
+    this.rehearse()
+  }
+  /** よく出る形を開始画面のうちに一つずつ用意し、出現時の引っかかりを避ける */
+  private rehearse(): void {
+    const { view, shapes } = this
+    shapes.length = 0
+    for (const s of Object.values(SHAPES)) shapes.push(() => view.prepare(s))
+    shapes.push(() => { shapes.push(...(view.rehearse() ?? [])) })
+  }
+
+  /** 盤面を片付け、箱の広さを替える。前の広さで作りかけた物は残さない */
+  widen(n: Wide): void {
+    this.reset()
+    if (n === WIDE) return
+    setWide(n)
+    this.view.reshape()
+    this.rehearse()
   }
 
   reset(): void { this.warm = []; this.world.clear(); this.bonds.clear(); this.view.clear(); this.melt = null; this.held = null }
@@ -208,16 +222,16 @@ export function guideCells(cells: readonly V3[]): GuideCell[] {
 export function guideMarks(cells: readonly V3[], azimuth: number, top: boolean): GuideMark[] {
   const out: GuideMark[] = [], uniq = (f: (c: V3) => readonly number[]) => [...new Map(cells.map(c => [f(c).join(), f(c)])).values()]
   if (top) {
-    for (const [x] of uniq(c => [c[0]])) for (const z of [-0.24, 4.12]) out.push({ kind: 4, pos: [x! + 0.06, 0.02, z], edges: [0, 0, 0, 0], size: [0.88, 0.12] })
-    for (const [z] of uniq(c => [c[2]])) for (const x of [-0.24, 4.12]) out.push({ kind: 4, pos: [x, 0.02, z! + 0.06], edges: [0, 0, 0, 0], size: [0.12, 0.88] })
+    for (const [x] of uniq(c => [c[0]])) for (const z of [-0.24, WIDE + 0.12]) out.push({ kind: 4, pos: [x! + 0.06, 0.02, z], edges: [0, 0, 0, 0], size: [0.88, 0.12] })
+    for (const [z] of uniq(c => [c[2]])) for (const x of [-0.24, WIDE + 0.12]) out.push({ kind: 4, pos: [x, 0.02, z! + 0.06], edges: [0, 0, 0, 0], size: [0.12, 0.88] })
     return out
   }
   const wall = (i: 0 | 2, at: number): void => {
     const q = uniq(c => [c[i], c[1]]), has = new Set(q.map(v => v.join())), open = (u: number, y: number) => (has.has([u, y].join()) ? 0 : 1)
     for (const [u, y] of q as [number, number][]) out.push({ kind: i ? 3 : 2, pos: i ? [at, y, u] : [u, y, at], edges: [open(u - 1, y), open(u + 1, y), open(u, y - 1), open(u, y + 1)], size: [1, 1] })
   }
-  wall(0, Math.cos(azimuth) > 0 ? 0.03 : 3.97)
-  wall(2, Math.sin(azimuth) > 0 ? 0.03 : 3.97)
+  wall(0, Math.cos(azimuth) > 0 ? 0.03 : WIDE - 0.03)
+  wall(2, Math.sin(azimuth) > 0 ? 0.03 : WIDE - 0.03)
   return out
 }
 

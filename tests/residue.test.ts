@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { cellOf, SHORE, SWARM_MAX } from '../src/render/liquid'
+import { cellOf, SHORE } from '../src/render/liquid'
 import { FILM_END } from '../src/render/melt'
 import type { PoolMesh } from '../src/render/residue'
 import { MELT, QUALITY, RESIDUE, RULES } from '../src/tuning'
@@ -346,7 +346,7 @@ describe('波と時計', () => {
   it('軽い画質でも寿命は同じで、粒と雫と格子だけが減る', () => {
     const q = QUALITY
     expect(q.low.pool).toBeLessThan(q.high.pool); expect(q.low.drips).toBeLessThan(q.high.drips)
-    const ends = (['high', 'low'] as const).map(k => { const t = released('two-at-once', 1, k); let n = 0, most = 0; while (t.residue.busy) { t.tick(); n++; most = Math.max(most, t.residue.swarm.n) } expect(most).toBeLessThanOrEqual(SWARM_MAX); return n })
+    const ends = (['high', 'low'] as const).map(k => { const t = released('two-at-once', 1, k); let n = 0, most = 0; while (t.residue.busy) { t.tick(); n++; most = Math.max(most, t.residue.swarm.n) } expect(most).toBeLessThanOrEqual(t.residue.swarm.most); return n })
     expect(Math.abs(ends[0]! - ends[1]!)).toBeLessThan(6)
   })
 

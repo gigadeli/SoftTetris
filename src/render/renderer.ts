@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { BlobId, V3 } from '../game/types'
+import { WIDE, type BlobId, type V3 } from '../game/types'
 import { SoftBody } from '../physics/body'
 import { Bonds } from '../physics/bonds'
 import type { Contact } from '../physics/world'
@@ -16,10 +16,12 @@ import type { Field } from './liquid'
 import { draw, strands } from './thread'
 import { Weld } from './weld'
 
-const MAX_BLOBS = 128
+/** 画素に書く番号は8ビットなので、これが上限 */
+const MAX_BLOBS = 256
 /** 塊ごとの値を並べる段数。中身は SHADE_FRAG の uBlobs にある */
 const ROWS = 5
-const VOL = { x: 18, y: 33, z: 18, res: 3 }
+/** 光の減衰に使う粗い体積。箱の外側へ1マスずつ余らせる */
+const VOL_RES = 3, VOL_Y = 33, volSide = (): number => (WIDE + 2) * VOL_RES
 
 type View = {
   body: SoftBody; slot: number; mesh: THREE.Mesh; skin: Skin
@@ -78,7 +80,7 @@ export class JellyRenderer {
   private views = new Map<BlobId, View>()
   private flows: Flow[] = []
   private draft: Draft | null = null
-  readonly residue = new Residue(QUALITY.high)
+  residue = new Residue(QUALITY.high)
   private pools = new Map<number, Pool>()
   private beads: Bead[] = []
   private poolKey = ''
@@ -112,9 +114,9 @@ export class JellyRenderer {
   private rtTone!: THREE.WebGLRenderTarget
   private blobData = new Float32Array(MAX_BLOBS * ROWS * 4)
   private blobTex: THREE.DataTexture
-  private volF = new Float32Array(VOL.x * VOL.y * VOL.z * 4)
-  private volB = new Uint8Array(VOL.x * VOL.y * VOL.z * 4)
+  private volF!: Float32Array
   private volTex: THREE.Data3DTexture
+  private glass: THREE.Mesh
   private bubbleGeo = new THREE.BufferGeometry()
   private guideGeo = new THREE.InstancedBufferGeometry()
   private w = 0
@@ -133,10 +135,7 @@ export class JellyRenderer {
       throw new Error('この端末では浮動小数の描画バッファを使えません')
 
     this.blobTex = new THREE.DataTexture(this.blobData, MAX_BLOBS, ROWS, THREE.RGBAFormat, THREE.FloatType)
-    this.volTex = new THREE.Data3DTexture(this.volB, VOL.x, VOL.y, VOL.z)
-    this.volTex.format = THREE.RGBAFormat
-    this.volTex.minFilter = this.volTex.magFilter = THREE.LinearFilter
-    this.volTex.unpackAlignment = 1
+    this.volTex = this.makeVolume()
     this.poolTex = poolTexture(this.quality.pool); this.fieldTex = fieldTexture(this.quality.pool)
 
     const u = <T>(value: T): THREE.IUniform<T> => ({ value })
@@ -144,7 +143,7 @@ export class JellyRenderer {
       uCam: u(new THREE.Vector3()), uViewProj: u(new THREE.Matrix4()),
       uRayX: u(new THREE.Vector3()), uRayY: u(new THREE.Vector3()), uRayZ: u(new THREE.Vector3()),
       uRes: u(new THREE.Vector2()), uDepthRange: u(new THREE.Vector2()), uPxPerUnit: u(1), uCamDist: u(1),
-      uLightMat: u(lightMatrix()), uLightMap: u(null), uVol: u(this.volTex), uGuide: u(0), uWall: u(1), uStudio: u(new THREE.Vector2(1, 0)),
+      uWide: u(WIDE as number), uLightMat: u(lightMatrix()), uLightMap: u(null), uVol: u(this.volTex), uGuide: u(0), uWall: u(1), uStudio: u(new THREE.Vector2(1, 0)),
       uDentA: u(this.dents.a), uDentB: u(this.dents.b), uDentN: u(0),
     }
     const make = (vert: string, frag: string, extra: Record<string, THREE.IUniform> = {}, opt: THREE.ShaderMaterialParameters = {}) =>
@@ -181,9 +180,9 @@ export class JellyRenderer {
     this.quad.frustumCulled = false
     this.quadScene.add(this.quad)
 
-    const glass = new THREE.Mesh(caseGeometry(6.15), this.mat.glass)
-    glass.frustumCulled = false
-    this.caseScene.add(glass)
+    this.glass = new THREE.Mesh(caseGeometry(6.15), this.mat.glass)
+    this.glass.frustumCulled = false
+    this.caseScene.add(this.glass)
 
     const cap = 1200
     for (const [name, k] of [['position', 3], ['size', 1], ['blob', 1], ['sunk', 1]] as const)
@@ -228,6 +227,10 @@ export class JellyRenderer {
     if (this.quality.pool === this.residue.res) { this.residue.setQuality(this.quality); return }
     if (this.flows.length) return
     this.residue.setQuality(this.quality)
+    this.remap()
+  }
+  /** 液の色と濃さの地図を、いまの細かさと広さで作り直す */
+  private remap(): void {
     for (const y of [...this.pools.keys()]) this.dropPool(y)
     this.poolTex.dispose(); this.fieldTex.dispose()
     this.mat.shade.uniforms.uPool!.value = this.poolTex = poolTexture(this.quality.pool)
@@ -235,6 +238,29 @@ export class JellyRenderer {
     for (const m of [this.mat.gbuf, this.mat.gback, this.mat.light]) m.uniforms.uField!.value = this.fieldTex
     this.mat.light.uniforms.uPool!.value = this.poolTex
     this.poolKey = ''
+  }
+
+  /** 箱の広さが替わったあとに、広さで大きさの決まる物をすべて作り直す。盤面を片付けてから呼ぶ */
+  reshape(): void {
+    const { common, mat, quality: q } = this
+    this.residue = new Residue(q)
+    this.remap()
+    this.blend.dispose()
+    this.blend = new Blend(q.dye, q.veins)
+    mat.shade.uniforms.uMixA!.value = this.blend.absorb; mat.shade.uniforms.uMixS!.value = this.blend.scatter
+    this.volTex.dispose()
+    common.uVol!.value = this.volTex = this.makeVolume()
+    common.uWide!.value = WIDE; common.uLightMat!.value = lightMatrix()
+    this.glass.geometry.dispose()
+    this.glass.geometry = caseGeometry(6.15)
+    this.volDirty = true
+  }
+  private makeVolume(): THREE.Data3DTexture {
+    const n = volSide(), size = n * VOL_Y * n * 4, t = new THREE.Data3DTexture(new Uint8Array(size), n, VOL_Y, n)
+    this.volF = new Float32Array(size)
+    t.format = THREE.RGBAFormat; t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1
+    t.needsUpdate = true
+    return t
   }
 
   resize(w: number, h: number, dpr: number): void {
@@ -342,13 +368,13 @@ export class JellyRenderer {
   }
   /** 開始画面のうちに一度だけ空で溶かし、最初の消去で計算が引っかからないようにする */
   rehearse(): (() => void)[] {
-    const row: V3[] = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]], q = this.quality
-    const gone = [0, 1, 2, 3].map(z => {
+    const side = Array.from({ length: WIDE }, (_, i) => i), row = side.map((x): V3 => [x, 0, 0]), q = this.quality
+    const gone = side.map(z => {
       const cells = row.map(c => [c[0], 1, z] as V3), body = new SoftBody(-1, row, z)
       body.setPose([body.pivot[0], body.pivot[1] + 1, body.pivot[2] + z], [0, 0, 0, 1])
       return { body, cells, parent: cells }
     })
-    const left = [0, 1, 2, 3].map(z => ({ body: gone[0]!.body, cells: [[z, z % 2 ? 2 : 0, z]] as V3[] }))
+    const left = side.map(z => ({ body: gone[0]!.body, cells: [[z, z % 2 ? 2 : 0, z]] as V3[] }))
     const plan: Plan = { gone: gone.map(g => ({ cells: g.cells, color: g.body.color })), left }, { surf, key } = surfaceFor(row, undefined, q.mesh)
     let d: Draft, m: Melt
     return [
@@ -568,7 +594,7 @@ export class JellyRenderer {
   }
   /** 液の色と濃さの地図へ、1枚ぶん書き込む */
   private paint({ tint, n }: PoolMesh, y: number, { raw }: Field): void {
-    const f = this.fieldTex.image.data as Uint16Array, H = THREE.DataUtils.toHalfFloat, g = (n - 1) / 8
+    const f = this.fieldTex.image.data as Uint16Array, H = THREE.DataUtils.toHalfFloat, g = (n - 1) / (WIDE * 2)
     for (let iz = 0, o = 0, p = y * n * n * 4; iz < n; iz++) for (let ix = 0; ix < n; ix++, o++, p += 4) {
       const v = raw[o]!, l = ix ? raw[o - 1]! : v, r = ix < n - 1 ? raw[o + 1]! : v, u = iz ? raw[o - n]! : v, d = iz < n - 1 ? raw[o + n]! : v
       f[p] = v ? H(v) : 0; f[p + 1] = r === l ? 0 : H((r - l) * g); f[p + 2] = d === u ? 0 : H((d - u) * g)
@@ -676,7 +702,7 @@ export class JellyRenderer {
   private syncVolume(alpha: number): void {
     if (!this.volDirty) return
     this.volDirty = false
-    const F = this.volF, { x: nx, y: ny, z: nz, res } = VOL
+    const F = this.volF, nx = volSide(), nz = nx, ny = VOL_Y, res = VOL_RES
     F.fill(0)
     for (const v of this.views.values()) {
       const { body } = v, j = JELLIES[body.color % JELLIES.length]!
@@ -725,7 +751,8 @@ export class JellyRenderer {
         F[o + 3]! += w
       }
     })
-    for (let i = 0; i < F.length; i++) this.volB[i] = Math.min(255, F[i]! * 255 + 0.5)
+    const bytes = this.volTex.image.data as Uint8Array
+    for (let i = 0; i < F.length; i++) bytes[i] = Math.min(255, F[i]! * 255 + 0.5)
     this.volTex.needsUpdate = true
   }
 
@@ -840,7 +867,7 @@ export class JellyRenderer {
 
 /** 液の色の地図。高さごとに、吸収と散乱を1枚ずつ */
 function poolTexture(res: number): THREE.DataArrayTexture {
-  const n = res * 4 + 1, t = new THREE.DataArrayTexture(new Uint8Array(n * n * 4 * LEVELS * 2), n, n, LEVELS * 2)
+  const n = res * WIDE + 1, t = new THREE.DataArrayTexture(new Uint8Array(n * n * 4 * LEVELS * 2), n, n, LEVELS * 2)
   t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType
   t.minFilter = t.magFilter = THREE.LinearFilter
   t.needsUpdate = true
@@ -849,7 +876,7 @@ function poolTexture(res: number): THREE.DataArrayTexture {
 
 /** 液の濃さと、その傾きの地図 */
 function fieldTexture(res: number): THREE.DataArrayTexture {
-  const n = res * 4 + 1, t = new THREE.DataArrayTexture(new Uint16Array(n * n * 4 * LEVELS), n, n, LEVELS)
+  const n = res * WIDE + 1, t = new THREE.DataArrayTexture(new Uint16Array(n * n * 4 * LEVELS), n, n, LEVELS)
   t.format = THREE.RGBAFormat; t.type = THREE.HalfFloatType
   t.minFilter = t.magFilter = THREE.LinearFilter
   t.needsUpdate = true
@@ -860,7 +887,7 @@ function lightMatrix(): THREE.Matrix4 {
   const d = new THREE.Vector3(0.40, -1.0, 0.62).normalize()
   const x = new THREE.Vector3().crossVectors(d, new THREE.Vector3(0, 0, -1)).normalize()
   const y = new THREE.Vector3().crossVectors(x, d)
-  const c = new THREE.Vector3(2, 2.2, 2), s = 1 / 6.6
+  const c = new THREE.Vector3(WIDE / 2, 2.2, WIDE / 2), s = 1 / (6.6 + (WIDE - 4) * 0.9)
   return new THREE.Matrix4().set(
     x.x * s, x.y * s, x.z * s, -x.dot(c) * s,
     y.x * s, y.y * s, y.z * s, -y.dot(c) * s,
@@ -897,7 +924,7 @@ function makeBubbles(body: SoftBody, seed: number): View['bubbles'] {
 
 /** 角の丸い、上端と下端を磨いた薄い壁。断面を角丸四角に沿って回す。 */
 function caseGeometry(top: number): THREE.BufferGeometry {
-  const half = 2.062, r = 0.24, t = 0.047, y0 = -0.055
+  const half = WIDE / 2 + 0.062, r = 0.24, t = 0.047, y0 = -0.055
   const path: [number, number, number, number][] = []
   const arc = 10
   for (let q = 0; q < 4; q++) {
@@ -914,7 +941,7 @@ function caseGeometry(top: number): THREE.BufferGeometry {
   for (let i = 1; i <= 6; i++) { const a = (-i / 6) * Math.PI; prof.push([Math.cos(a) * t, y0 + Math.sin(a) * t, Math.cos(a), Math.sin(a)]) }
   const pos: number[] = [], nor: number[] = [], idx: number[] = []
   for (const [x, z, nx, nz] of path) for (const [o, y, no, ny] of prof) {
-    pos.push(2 + x + nx * o, y, 2 + z + nz * o); nor.push(nx * no, ny, nz * no)
+    pos.push(WIDE / 2 + x + nx * o, y, WIDE / 2 + z + nz * o); nor.push(nx * no, ny, nz * no)
   }
   const m = prof.length
   for (let i = 0; i < path.length; i++) for (let j = 0; j < m - 1; j++) {

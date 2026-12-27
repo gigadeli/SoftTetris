@@ -1,9 +1,12 @@
-import type { BlobId } from '../game/types'
+import { CELLS, WIDE, WIDES, type BlobId } from '../game/types'
 import type { SoftBody } from '../physics/body'
 import type { Contact } from '../physics/world'
 import { LOOK } from '../tuning'
+import { WIDE_GLSL } from './liquid'
 
-export const MAX_DENTS = 24
+/** 一度に描く沈みの数。面が広いほど触れる所も増えるので、広さに合わせる */
+const limit = (cells: number): number => Math.round((24 * cells) / 16)
+export const MAX_DENTS = limit(Math.max(...WIDES) ** 2)
 /** 沈みが上へ届く高さ、上へ1マスごとに横へ広がる割合(載った側は曲がらず全体で沈む)、下へ届く深さ、横へ張り出す厚み、その上を絞って体積を保つ割合、台座の上で消える高さ、壁の手前で張り出しをやめる幅(マス) */
 const UP = 6, SPREAD = 0.9, DOWN = 0.9, LIP = 0.62, WAIST = 0.95, FLOOR = 0.8, WALL = 0.35
 
@@ -64,8 +67,8 @@ export class Dents {
       if (d.aim === 0 && d.depth < 1e-3 && d.skirt < 1e-3) this.all.delete(key)
     }
     // 上限を超えたら、選に漏れた中で最も深い分を全体から引く。順位が入れ替わっても沈みが飛ばない
-    const top = [...this.all.values()].sort((p, q) => q.depth - p.depth), spill = top[MAX_DENTS]?.depth ?? 0
-    this.count = Math.min(top.length, MAX_DENTS)
+    const top = [...this.all.values()].sort((p, q) => q.depth - p.depth), most = limit(CELLS), spill = top[most]?.depth ?? 0
+    this.count = Math.min(top.length, most)
     for (let i = 0; i < this.count; i++) {
       const d = top[i]!
       this.a.set([d.x, d.y, d.z, d.depth - spill], i * 4); this.b.set([d.rx, d.rz, Math.max(0, d.skirt - spill * LOOK.dentFlare), 0], i * 4)
@@ -116,7 +119,7 @@ const f = (v: number): string => v.toFixed(4)
  * 頂点シェーダー用。sink(p, n, on) が p を沈め、n をたわみに合わせて傾ける。on は塊ごとの効き 0..1。
  * 足の真下は平らに沈み、外へなだらかに上がって、ふちがわずかに盛り上がる。
  */
-export const SINK = /* glsl */ `
+export const SINK = WIDE_GLSL + /* glsl */ `
 uniform vec4 uDentA[${MAX_DENTS}], uDentB[${MAX_DENTS}];
 uniform int uDentN;
 vec3 sink(vec3 p, inout vec3 n, float on) {
@@ -124,8 +127,8 @@ vec3 sink(vec3 p, inout vec3 n, float on) {
   vec3 u = vec3(0.0);
   mat3 J = mat3(1.0);                 // J[列][行]
   float fl = clamp(p.y / ${f(FLOOR)}, 0.0, 1.0), ground = fl * fl * (3.0 - 2.0 * fl), dGround = 6.0 * fl * (1.0 - fl) / ${f(FLOOR)};
-  vec2 near = min(p.xz, 4.0 - p.xz) / ${f(WALL)}, room = clamp(near, 0.0, 1.0);
-  vec2 dRoom = step(near, vec2(1.0)) * step(vec2(0.0), near) * sign(2.0 - p.xz) / ${f(WALL)};
+  vec2 near = min(p.xz, uWide - p.xz) / ${f(WALL)}, room = clamp(near, 0.0, 1.0);
+  vec2 dRoom = step(near, vec2(1.0)) * step(vec2(0.0), near) * sign(uWide * 0.5 - p.xz) / ${f(WALL)};
   for (int i = 0; i < uDentN; i++) {
     vec3 q = p - uDentA[i].xyz;
     vec2 R = uDentB[i].xy, e = q.xz / R;
@@ -166,7 +169,7 @@ export function sinkAt(d: Dents, p: readonly [number, number, number]): [number,
     const H = qy > 0 ? UP : DOWN
     o[1] -= deep * (Math.exp(-s * s) - LOOK.dentRim * Math.exp(-1.2 * (s - 2) ** 2)) * Math.exp(-((qy / H) ** 2)) * ground
     const t = (qy / LIP) ** 2, b = d.b[i * 4 + 2]! * Math.exp(-s - t) * (1 - WAIST * t)
-    o[0] += qx * b * c1(Math.min(x, 4 - x) / WALL); o[2] += qz * b * c1(Math.min(z, 4 - z) / WALL)
+    o[0] += qx * b * c1(Math.min(x, WIDE - x) / WALL); o[2] += qz * b * c1(Math.min(z, WIDE - z) / WALL)
   }
   return o
 }

@@ -1,16 +1,24 @@
+import { WIDES, type Wide } from '../game/types'
 import { QUALITY, type QualityName } from '../tuning'
+
+const MARKS = ['bestScore', 'bestCleared', 'bestChain'] as const
+type Mark = (typeof MARKS)[number]
+type BestKey = Mark | `${Mark}${Exclude<Wide, 4>}`
+/** 記録は箱の広さごとに持つ。4×4 は以前からの名前のまま、ほかは末尾に一辺のマス数を付ける */
+export const bestKey = (m: Mark, wide: Wide): BestKey => (wide === 4 ? m : `${m}${wide}`)
 
 export type Saved = {
   volume: number; muted: boolean; quality: 'auto' | QualityName; auto: number
-  bestScore: number; bestCleared: number; bestChain: number
+  /** 選んである箱の広さ */
+  wide: Wide
   /** 箱の壁の濃さ 0..100。0なら壁を描かない */
   wallOpacity: number
   /** hinted は以前の案内、guided は二度押しも含めた今の案内を見たか */
   hinted: boolean; guided: boolean
-}
+} & Record<BestKey, number>
 export const KEY = 'toron.v1'
-const DEFAULT: Saved = { volume: 0.8, muted: false, quality: 'auto', auto: 0, bestScore: 0, bestCleared: 0, bestChain: 0, wallOpacity: 100, hinted: false, guided: false }
-const BESTS = ['bestScore', 'bestCleared', 'bestChain'] as const
+const BESTS = WIDES.flatMap(w => MARKS.map(m => bestKey(m, w)))
+const DEFAULT: Saved = { volume: 0.8, muted: false, quality: 'auto', auto: 0, wide: 4, wallOpacity: 100, hinted: false, guided: false, ...(Object.fromEntries(BESTS.map(k => [k, 0])) as Record<BestKey, number>) }
 /** 自動で落とすまでの秒数。設定の選択肢と同じ */
 const AUTOS = [0, 7, 12]
 
@@ -19,18 +27,24 @@ export function parse(text: string | null): Saved {
   let raw: unknown = null
   try { raw = JSON.parse(text ?? '{}') } catch { /* 壊れた保存は、初めてと同じに扱う */ }
   const s: Saved = { ...DEFAULT, ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<Saved>) : {}) }
-  const number = (k: 'volume' | 'wallOpacity' | (typeof BESTS)[number], hi: number, tidy: (v: number) => number = v => v): void => { s[k] = Number.isFinite(s[k]) ? Math.min(hi, Math.max(0, tidy(s[k]))) : DEFAULT[k] }
+  const number = (k: 'volume' | 'wallOpacity' | BestKey, hi: number, tidy: (v: number) => number = v => v): void => { s[k] = Number.isFinite(s[k]) ? Math.min(hi, Math.max(0, tidy(s[k]))) : DEFAULT[k] }
   number('volume', 1); number('wallOpacity', 100, Math.round)
   for (const k of BESTS) number(k, Number.MAX_SAFE_INTEGER, Math.floor)
   for (const k of ['muted', 'hinted', 'guided'] as const) if (typeof s[k] !== 'boolean') s[k] = DEFAULT[k]
   if (s.quality !== 'auto' && !Object.keys(QUALITY).includes(s.quality)) s.quality = DEFAULT.quality
   if (!AUTOS.includes(s.auto)) s.auto = DEFAULT.auto
+  if (!WIDES.includes(s.wide)) s.wide = DEFAULT.wide
   return s
 }
 
 /** いま保存されている中身。まだ無いか、読めない端末なら null */
 function stored(): Saved | null { try { const t = localStorage.getItem(KEY); return t === null ? null : parse(t) } catch { return null } }
 export function load(): Saved { return stored() ?? { ...DEFAULT } }
+
+/** a の記録に、b より高いものがあるか */
+export const ahead = (a: Saved, b: Saved): boolean => BESTS.some(k => a[k] > b[k])
+/** その広さの記録だけを替える形にする */
+export const marks = (wide: Wide, m: Partial<Record<Mark, number>>): Partial<Saved> => Object.fromEntries(Object.entries(m).map(([k, v]) => [bestKey(k as Mark, wide), v]))
 
 /** 記録だけを、別のタブが残したものも含めて高いほうにそろえる */
 export function raise(s: Saved, by: Partial<Saved> | null = stored()): void { for (const k of BESTS) s[k] = Math.max(s[k], by?.[k] ?? 0) }

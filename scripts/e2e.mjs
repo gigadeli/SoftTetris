@@ -436,6 +436,61 @@ async function tabs() {
   ok('読み込み直しても、記録と最新の設定がどちらにも残る', last.every(v => v === '20,5,2,true,0,12'), last.join(' / ')); await c.close()
 }
 
+/** 箱の広さ。4×4と5×5を選び替えても、規則・描画・記録がそれぞれの広さで通る */
+async function wide() {
+  const ready = q => q.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 })
+  const state = q => q.evaluate(() => { const t = window.toron, v = t.view; return { 選択: +document.querySelector('#wide input:checked').value, 描画: v.common.uWide.value, 盤面: t.game.board.heights().length, 枠: +v.rig.frameHalf.toFixed(2) } })
+  const all = (s, n) => s.選択 === n && s.描画 === n && s.盤面 === n
+  const stored = q => q.evaluate(() => JSON.parse(localStorage.getItem('toron.v1')))
+  /** 床の一マスだけを残して埋め、棒を立てて落とす */
+  const last = (q, n) => q.evaluate(n => {
+    const t = window.toron, g = t.game; t.stage.reset(); g.board.blobs.clear(); g.piece = null
+    for (let c = 0; c < n * n - 1; c++) { const b = g.board.add([[c % n, 0, Math.floor(c / n)]], c % 6); t.stage.place(b.id, b.cells, b.color) }
+    g.hold('bar', 0, { mat: [0, -1, 0, 1, 0, 0, 0, 0, 1], x: n - 1, z: n - 1 })
+  }, n)
+  const p = await open({ viewport: { width: 1280, height: 800 } })
+  ok('初めは4×4が選ばれている', all(await state(p), 4), JSON.stringify(await state(p)))
+  await p.keyboard.press('Tab'); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(300)
+  const five = await state(p); ok('キーボードで5×5を選べて、箱も広がる', all(five, 5) && await p.evaluate(() => document.activeElement.value === '5'), JSON.stringify(five))
+  await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await hold(p); await p.waitForTimeout(900)
+  for (let i = 0; i < 6; i++) { await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowDown') }
+  const edge = await p.evaluate(() => { const c = window.toron.game.target().cells; return [Math.max(...c.map(q => q[0])), Math.max(...c.map(q => q[2]))].join() })
+  ok('矢印キーで、五列目の角まで動く', edge === '4,4', edge)
+  await p.evaluate(() => window.toron.game.hold('bar', 0, { x: 0, z: 0 })); await p.waitForTimeout(400)
+  const spot = await p.evaluate(() => { const r = window.toron.view.rig.cam, v = r.position.clone().set(4.5, 0, 4.5).project(r); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight] })
+  await p.mouse.click(...spot); await p.waitForTimeout(300)
+  ok('マウスで、五列目の角のマスを狙える', await p.evaluate(() => window.toron.game.target().cells.some(c => c[0] === 4 && c[2] === 4)))
+  await last(p, 5); await p.waitForTimeout(300); await p.keyboard.press('Space')
+  await p.waitForFunction(() => window.toron.view.flows.length > 0, null, { timeout: 8000 }); const film = await p.evaluate(() => window.toron.view.flows[0].parts.filter(q => q.film).length)
+  await p.waitForFunction(() => window.toron.view.pools.size > 0, null, { timeout: 8000 }); const span = await p.evaluate(() => { const v = window.toron.view; let hi = 0; for (const q of v.pools.values()) for (let i = 0; i < q.data.verts * 3; i += 3) hi = Math.max(hi, q.data.pos[i], q.data.pos[i + 2]); return +hi.toFixed(2) })
+  await hold(p); const score = await p.textContent('#score')
+  ok('25マスそろうと溶けて消え、五列目にも残液が広がる', film === 25 && span > 4.4 && span < 5.03 && score === '110', JSON.stringify([film, span, score]))
+  const s5 = await stored(p); ok('5×5の記録だけが上がる', s5.bestScore5 === 110 && s5.bestScore === 0 && s5.wide === 5, JSON.stringify(s5))
+  // 別のタブが選び替えても、遊んでいる箱は変わらない
+  const o = await p.context().newPage(); await o.goto('http://localhost:5178/'); await ready(o); const other = await state(o); await o.click('#wide label:has([value="4"])'); await o.waitForTimeout(300); const swapped = await state(o); await o.close()
+  ok('次に開いた画面も5×5から始まり、4×4へ戻せる', all(other, 5) && all(swapped, 4), JSON.stringify([other, swapped]))
+  await p.bringToFront(); await p.waitForTimeout(300); const kept = await state(p); ok('別のタブで選び替えても、遊んでいる箱は5×5のまま', kept.描画 === 5 && kept.盤面 === 5, JSON.stringify(kept))
+  if (!await p.isVisible('#paused')) await p.keyboard.press('Escape'); await p.click('#restart'); await hold(p); const again = await state(p); ok('はじめからでも、広さはそのまま', again.描画 === 5 && again.盤面 === 5 && again.枠 === 2.8, JSON.stringify(again))
+  await p.evaluate(() => window.toron.finish()); await p.waitForSelector('#over.open'); ok('結果には、5×5の自己ベストが出る', await p.textContent('#rbest') === '自己ベスト 110')
+  await p.click('#again'); await hold(p); await p.keyboard.press('Escape'); await p.click('#home'); await p.waitForTimeout(200)
+  await p.click('#wide label:has([value="4"])'); await p.click('#play'); await hold(p); await last(p, 4); await p.waitForTimeout(300); await p.keyboard.press('Space')
+  await p.waitForFunction(() => window.toron.game.score === 110, null, { timeout: 9000 }); await hold(p); const back = await state(p), s4 = await stored(p)
+  ok('4×4へ戻すと16マスで消え、記録も4×4に付く', back.描画 === 4 && back.枠 === 2.3 && s4.bestScore === 110 && s4.bestScore5 === 110 && s4.wide === 4, JSON.stringify([back, s4]))
+  await p.evaluate(() => window.toron.finish()); await p.waitForSelector('#over.open'); await p.click('#again'); await hold(p); await p.keyboard.press('Escape'); await p.click('#home')
+  // 選び替えを繰り返しても、作り直した物が溜まらない
+  const flip = async n => { for (let i = 0; i < n; i++) for (const v of ['5', '4']) { await p.click(`#wide label:has([value="${v}"])`); await p.waitForTimeout(60) } await p.waitForTimeout(300); return p.evaluate(() => { const m = window.toron.view.gl.info.memory; return [m.textures, m.geometries] }) }
+  const m0 = await flip(2), m1 = await flip(8); ok('選び替えを繰り返しても、描画の素材が増えない', m1[0] <= m0[0] && m1[1] <= m0[1], JSON.stringify([m0, m1]))
+  await p.context().close()
+  // 画質を変えても、広い箱のまま作り直す
+  const q = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }); await q.tap('#wide label:has([value="5"])'); await q.tap('#play'); await hold(q)
+  for (const name of ['low', 'high']) {
+    await q.evaluate(v => { const e = document.getElementById('quality'); e.value = v; e.dispatchEvent(new Event('change')) }, name); await last(q, 5); await q.waitForTimeout(300); await q.tap('[data-do=drop]')
+    await q.waitForFunction(() => window.toron.view.pools.size > 0, null, { timeout: 9000 }); await hold(q)
+  }
+  ok('電話でも5×5を選べて、画質を替えたあとも消せる', await q.evaluate(() => window.toron.game.cleared === 2 && window.toron.view.common.uWide.value === 5))
+  await q.context().close()
+}
+
 /** 箱の壁の濃さ */
 async function wall() {
   const p = await open({ viewport: { width: 1000, height: 720 } })
@@ -1101,9 +1156,9 @@ async function idle() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

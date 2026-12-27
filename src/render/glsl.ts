@@ -1,6 +1,6 @@
 import { LOOK } from '../tuning'
 import { SINK } from './dents'
-import { RIM_GLSL } from './liquid'
+import { RIM_GLSL, WIDE_GLSL } from './liquid'
 
 /** 全パスで共通のスタジオ、台座、光の計算。色は線形空間。 */
 export const COMMON = /* glsl */ `
@@ -8,7 +8,7 @@ precision highp float;
 precision highp int;
 precision highp usampler2D;
 precision highp sampler3D;
-
+${WIDE_GLSL}
 uniform vec3 uCam;
 uniform mat4 uViewProj;
 uniform vec3 uRayX, uRayY, uRayZ;   // 画面 → 光線
@@ -76,14 +76,14 @@ float panel(vec3 P, vec3 R, vec3 c, vec3 u, vec3 v, vec2 half_, float soft, floa
 }
 void aim(vec3 dir, float dist, out vec3 c, out vec3 u, out vec3 v) {
   dir = normalize(dir);
-  c = vec3(2.0, 1.5, 2.0) + dir * dist;
+  c = vec3(uWide * 0.5, 1.5, uWide * 0.5) + dir * dist;
   u = normalize(cross(vec3(0, 1, 0), dir));
   v = cross(dir, u);
 }
 vec3 panels(vec3 P, vec3 R, float rough) {
   vec3 c, u, v, sum = vec3(0.0);
   mat2 turn = mat2(uStudio.x, uStudio.y, -uStudio.y, uStudio.x);
-  P.xz = turn * (P.xz - 2.0) + 2.0; R.xz = turn * R.xz;
+  P.xz = turn * (P.xz - uWide * 0.5) + uWide * 0.5; R.xz = turn * R.xz;
   float s = rough * 0.55;
   // 主光。通常視点の上面に映る、左奥の大きな白い面
   aim(vec3(-0.52, 0.62, -0.68), 13.0, c, u, v);
@@ -118,7 +118,7 @@ vec3 surroundings(vec3 R) {
   return mix(down, up, smoothstep(-0.25, 0.2, R.y));
 }
 
-vec4 volume(vec3 p) { return textureLod(uVol, (p + vec3(1.0, 1.0, 1.0)) / vec3(6.0, 11.0, 6.0), 0.0); }
+vec4 volume(vec3 p) { return textureLod(uVol, (p + vec3(1.0, 1.0, 1.0)) / vec3(uWide + 2.0, 11.0, uWide + 2.0), 0.0); }
 
 /** 光の地図: ゼリーを通った光の色。ぼかしの差分で縁の暗さと中央の集光を足す */
 vec3 throughLight(vec3 p, float blur) {
@@ -147,13 +147,13 @@ vec3 pedestalTop(vec3 p, float detail) {
   // 接地した縁のすぐ外に、重さを感じる細い影を落とす
   key *= 1.0 - 0.42 * smoothstep(0.10, 0.62, near);
   vec3 tint = exp(-(volume(vec3(p.x, 0.3, p.z)).rgb * 4.0) * 0.45);
-  float d = sdRound2(p.xz - 2.0, vec2(2.11), 0.24);
+  float d = sdRound2(p.xz - uWide * 0.5, vec2(uWide * 0.5 + 0.11), 0.24);
   float inside = fall(-0.02, 0.02, d);
   // 壁を通る光はわずかに弱まり、縁の外に細い影を落とす
   float wall = 1.0 - 0.10 * uWall * exp(-d * d * 60.0);
   vec3 c = base * (key * 0.56 * wall + tint * ao * 0.34);
   // アクリルの底面の縁で分かれた光。光の抜ける手前側に強く出る
-  vec2 q = p.xz - 2.0;
+  vec2 q = p.xz - uWide * 0.5;
   float front = smoothstep(-0.5, 2.2, dot(q, normalize(vec2(0.45, 0.62))));
   float along = abs(q.x) > abs(q.y) ? q.y : q.x;
   float patch_ = 0.35 + 0.65 * smoothstep(0.35, 0.75, noise2(vec2(along * 1.1 + 3.7, 1.3)));
@@ -163,7 +163,7 @@ vec3 pedestalTop(vec3 p, float detail) {
   if (inside > 0.0 && uGuide > 0.0) {
     vec2 g = abs(fract(p.xz + 0.5) - 0.5);
     vec2 w = vec2(0.012) + 0.6 / uPxPerUnit;
-    vec2 l = fall(w * 0.4, w * 1.6, g) * step(0.05, p.xz) * step(p.xz, vec2(3.95));
+    vec2 l = fall(w * 0.4, w * 1.6, g) * step(0.05, p.xz) * step(p.xz, vec2(uWide - 0.05));
     // 奥行きの軸だけ色と点線で区別する
     float dash = smoothstep(0.35, 0.45, abs(fract(p.z * 4.0) - 0.5));
     c = mix(c, vec3(0.50, 0.36, 0.72), l.x * (0.20 + 0.22 * dash) * uGuide * inside);
@@ -176,7 +176,7 @@ vec3 pedestalTop(vec3 p, float detail) {
 vec3 worldBehind(vec3 ro, vec3 rd) {
   float t = max((FLOOR_Y - ro.y) / min(rd.y, -0.02), 0.0);
   vec3 p = ro + rd * t;
-  float far = max(smoothstep(3.6, 4.4, max(abs(p.x - 2.0), abs(p.z - 2.0))), step(-0.02, rd.y));
+  float far = max(smoothstep(1.6, 2.4, max(abs(p.x - uWide * 0.5), abs(p.z - uWide * 0.5)) - uWide * 0.5), step(-0.02, rd.y));
   return mix(pedestalTop(p, 0.0), backdrop(rd), far);
 }
 `
@@ -190,8 +190,8 @@ export const BACKGROUND_FRAG = COMMON + /* glsl */ `
 in vec2 vUv;
 out vec4 outColor;
 float slab(vec3 p) {
-  vec3 q = p - vec3(2.0, FLOOR_Y - 1.6, 2.0);
-  vec2 d = vec2(sdRound2(q.xz, vec2(3.75), 0.55), abs(q.y) - 1.6) + 0.16;
+  vec3 q = p - vec3(uWide * 0.5, FLOOR_Y - 1.6, uWide * 0.5);
+  vec2 d = vec2(sdRound2(q.xz, vec2(uWide * 0.5 + 1.75), 0.55), abs(q.y) - 1.6) + 0.16;
   return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - 0.16;
 }
 void main() {
@@ -275,9 +275,9 @@ void main() {
 `
 
 /** 液の色の地図。高さごとに吸収、続いて散乱が並ぶ */
-const DYE_GLSL = /* glsl */ `
+const DYE_GLSL = WIDE_GLSL + /* glsl */ `
 uniform mediump sampler2DArray uPool;
-vec3 dyeAt(vec2 p, float layer) { float g = float(textureSize(uPool, 0).x); return textureLod(uPool, vec3((clamp(p, 0.0, 4.0) * 0.25 * (g - 1.0) + 0.5) / g, layer), 0.0).rgb; }
+vec3 dyeAt(vec2 p, float layer) { float g = float(textureSize(uPool, 0).x); return textureLod(uPool, vec3((clamp(p / uWide, 0.0, 1.0) * (g - 1.0) + 0.5) / g, layer), 0.0).rgb; }
 vec3 dye(vec2 p, float lv) { return dyeAt(p, lv) * 4.0; }
 vec3 milk(vec2 p, float lv) { return dyeAt(p, lv + 7.0); }
 `
@@ -327,7 +327,7 @@ const float SCATTER = ${LOOK.scatter.toFixed(3)};
 
 /** 融け合った色。その場所の地図があれば own をそこへ寄せ、つなぎ目からの近さを返す */
 float tint(vec3 p, vec4 m, inout vec3 absorb, inout vec3 milk_) {
-  vec3 q = (p * vec3(1.0, m.w, 1.0) - m.xyz) / vec3(4.0, 6.0, 4.0);
+  vec3 q = (p * vec3(1.0, m.w, 1.0) - m.xyz) / vec3(uWide, 6.0, uWide);
   vec4 a = textureLod(uMixA, q, 0.0), s = textureLod(uMixS, q, 0.0);
   float k = smoothstep(0.02, 0.3, a.w);
   if (k > 0.0) { absorb = mix(absorb, a.rgb * 4.0 / a.w, k); milk_ = mix(milk_, s.rgb / a.w, k); }
@@ -603,7 +603,7 @@ uniform sampler2D uBehind;
 uniform usampler2D uFront;
 out vec4 outColor;
 void main() {
-  vec2 q = vPos.xz - 2.0;
+  vec2 q = vPos.xz - uWide * 0.5;
   // 視点に近い壁と遠い壁を分け、ゼリーの奥と手前に描く
   vec2 o = abs(q.x) > abs(q.y) ? vec2(sign(q.x), 0.0) : vec2(0.0, sign(q.y));
   float side = dot(o, uEye) > 0.0 ? 1.0 : 0.0;

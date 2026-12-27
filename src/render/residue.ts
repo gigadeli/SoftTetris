@@ -1,7 +1,7 @@
-import type { V3 } from '../game/types'
+import { CELLS, colOf, rowOf, WIDE, type V3 } from '../game/types'
 import type { SoftBody } from '../physics/body'
 import { JELLIES, MELT, PHYS, RESIDUE, RULES, type Quality } from '../tuning'
-import { Bed, cellOf, depthOf, ease, Field, FLOAT, jitter, mix, SHORE, SKIRT, Swarm, SWARM_MAX, type Ground } from './liquid'
+import { Bed, cellOf, depthOf, ease, Field, FLOAT, jitter, mix, SHORE, SKIRT, Swarm, type Ground } from './liquid'
 import { FILM_END, hanging, sunken, teardrop, type Drip, type Gather, type Melt } from './melt'
 
 /** 液が載りうる高さの数。床が0、いちばん上の塊の上が6 */
@@ -13,7 +13,7 @@ const END = RULES.squeezeTicks + RESIDUE.life
 /** 1回の消去で生まれた液。寿命は波ごとに独立し、次の波で延びも縮みもしない */
 type Wave = {
   id: number; melt: Melt; t: number; ranked: number
-  /** 膜のうちに支えごと落ち始めた所の、下がる段数。[高さ×16 + マス] */
+  /** 膜のうちに支えごと落ち始めた所の、下がる段数。[高さ×一段のマス数 + マス] */
   moved: Map<number, number>
 }
 type Cargo = { col: number; size: number; die: number; wave: number }
@@ -28,16 +28,16 @@ type Ring = { lv: number; cells: number[]; age: number; force: number }
 
 /** 高さごとの場と、そこに描く面 */
 class Level {
-  readonly ground: Ground = { firm: new Uint8Array(16), solid: new Float32Array(16), exit: new Int8Array(16).fill(-1), link: new Float32Array(256) }
+  readonly ground: Ground = { firm: new Uint8Array(CELLS), solid: new Float32Array(CELLS), exit: new Int8Array(CELLS).fill(-1), link: new Float32Array(CELLS * CELLS) }
   /** 支えの塊と、上面の粒子の番号。床と空きは null */
-  readonly under: (SoftBody | null)[] = Array.from({ length: 16 }, () => null)
-  readonly top: (Int32Array | null)[] = Array.from({ length: 16 }, () => null)
+  readonly under: (SoftBody | null)[] = Array.from({ length: CELLS }, () => null)
+  readonly top: (Int32Array | null)[] = Array.from({ length: CELLS }, () => null)
   /** ここへ載ってくる塊 */
-  readonly over: (SoftBody | null)[] = Array.from({ length: 16 }, () => null)
+  readonly over: (SoftBody | null)[] = Array.from({ length: CELLS }, () => null)
   /** 溶けている層の上に載っているとき、上面が下がった分 */
-  readonly sunk = new Float32Array(16)
-  /** 支えの上面の、静止した位置からのずれ [xyz × 4×4 × 16マス] */
-  readonly lift = new Float32Array(16 * SPAN * SPAN * 3)
+  readonly sunk = new Float32Array(CELLS)
+  /** 支えの上面の、静止した位置からのずれ [xyz × 4×4 × マス] */
+  readonly lift = new Float32Array(CELLS * SPAN * SPAN * 3)
   bed: Bed | null = null
   bedKey = ''
   maskKey = ''
@@ -63,7 +63,7 @@ export class PoolMesh {
   readonly node: Int32Array; readonly edge: Int32Array
 
   constructor(readonly res: number) {
-    const n = (this.n = res * 4 + 1), a = n * n, cap = a * 2 + 6000, f = () => new Float32Array(a)
+    const n = (this.n = res * WIDE + 1), a = n * n, cap = a * 2 + 6000, f = () => new Float32Array(a)
     this.field = new Field(res)
     this.crest = f(); this.thick = f()
     this.thin = f(); this.tint = new Float32Array(a * 7); this.node = new Int32Array(a); this.edge = new Int32Array(a * 3)
@@ -86,7 +86,7 @@ export class Residue {
   private bodies: readonly SoftBody[] = []
   private layout = ''
   private falling = new Set<SoftBody>()
-  /** 落ちている間も液を載せている所。[着く高さ×16 + マス] */
+  /** 落ちている間も液を載せている所。[着く高さ×一段のマス数 + マス] */
   private riding = new Set<number>()
   private serial = 1
   /** ルールの1刻みのうち、物理の何刻み目か */
@@ -135,16 +135,16 @@ export class Residue {
   /** 上の塊を放した。落ちる塊の上に載っていた液は、塊と一緒に下の高さへ移る */
   release(moved: readonly { from: readonly V3[]; drop: number }[]): void {
     const by = new Map<number, number>()
-    for (const f of moved) if (f.drop > 0) for (const c of f.from) by.set((c[1] + 1) * 16 + c[2] * 4 + c[0], f.drop)
+    for (const f of moved) if (f.drop > 0) for (const c of f.from) by.set((c[1] + 1) * CELLS + c[2] * WIDE + c[0], f.drop)
     const { swarm: s } = this
-    for (let i = 0; i < s.n; i++) s.lv[i]! -= by.get(s.lv[i]! * 16 + cellOf(s.x[i]!, s.z[i]!)) ?? 0
+    for (let i = 0; i < s.n; i++) s.lv[i]! -= by.get(s.lv[i]! * CELLS + cellOf(s.x[i]!, s.z[i]!)) ?? 0
     // まだ膜でいる液も、載っている塊と一緒に下がる
     for (const w of this.waves) if (w.t <= FILM_END) for (const [k, v] of by) w.moved.set(k, v)
     // 液を載せて落ちる塊だけが、落ちている間も支えになる
     const wet = new Set<number>()
-    for (let i = 0; i < s.n; i++) wet.add(s.lv[i]! * 16 + cellOf(s.x[i]!, s.z[i]!))
+    for (let i = 0; i < s.n; i++) wet.add(s.lv[i]! * CELLS + cellOf(s.x[i]!, s.z[i]!))
     this.riding.clear()
-    for (const [k, v] of by) if (wet.has(k - v * 16) || this.waves.some(w => w.t <= FILM_END && w.melt.sheets.some(q => q.y0 === k >> 4))) this.riding.add(k - v * 16)
+    for (const [k, v] of by) if (wet.has(k - v * CELLS) || this.waves.some(w => w.t <= FILM_END && w.melt.sheets.some(q => q.y0 === Math.floor(k / CELLS)))) this.riding.add(k - v * CELLS)
     this.layout = ''
   }
 
@@ -212,7 +212,7 @@ export class Residue {
     if (layout !== this.layout) { this.layout = layout; this.map() }
     for (const l of this.levels) {
       let mask = ''
-      for (let c = 0; c < 16; c++) {
+      for (let c = 0; c < CELLS; c++) {
         const o = l.over[c]
         let v = 0
         if (o) v = o.mode === 'fall' ? ease(0.34, 0.03, o.pos[1] - o.aimPos[1]) : 1
@@ -223,7 +223,7 @@ export class Residue {
     }
   }
   private cover({ mesh: m, ground: g }: Level): void {
-    m?.field.bound(Float32Array.from({ length: 16 }, (_, c) => (g.firm[c] ? 1 - g.solid[c]! : 0)))
+    m?.field.bound(Float32Array.from({ length: CELLS }, (_, c) => (g.firm[c] ? 1 - g.solid[c]! : 0)))
   }
 
   private map(): void {
@@ -233,11 +233,11 @@ export class Residue {
       // 溶けている層は、残液へ替わるまでの間だけ支えになる
       if (b.mode === 'held' || (b.mode === 'squeeze' && !this.waves.some(w => w.t <= FILM_END && w.melt.pour.gone.some(g => g.body === b)))) continue
       for (const c of b.restCells()) {
-        const at = c[2] * 4 + c[0], l = this.levels[c[1]], u = this.levels[c[1] + 1]
-        if (!l || !u || at < 0 || at > 15) continue
+        const at = c[2] * WIDE + c[0], l = this.levels[c[1]], u = this.levels[c[1] + 1]
+        if (!l || !u || at < 0 || at >= CELLS) continue
         l.over[at] = b
         // 通り過ぎるだけの塊の上面は、着くまでは支えに数えない
-        if (b.mode === 'fall' && !this.riding.has((c[1] + 1) * 16 + at)) continue
+        if (b.mode === 'fall' && !this.riding.has((c[1] + 1) * CELLS + at)) continue
         u.under[at] = b; u.ground.firm[at] = 1; u.top[at] = crown(b, c)
         const list = beds[c[1] + 1]!
         list.set(b, [...(list.get(b) ?? []), c])
@@ -247,19 +247,19 @@ export class Residue {
       const key = y ? [...beds[y]!.values()].map(b => b.join(';')).join('|') : 'floor'
       if (key !== l.bedKey || !l.bed) { l.bedKey = key; l.bed = new Bed(this.res, y ? [...beds[y]!.values()] : null) }
       // 塞がれた所から、空いた所へ出る道。支えのある所を先に選ぶ
-      const { exit, firm } = l.ground, d = new Int8Array(16).fill(99), list: number[] = []
+      const { exit, firm } = l.ground, d = new Int8Array(CELLS).fill(99), list: number[] = []
       exit.fill(-1)
-      for (let c = 0; c < 16; c++) if (!l.over[c]) { d[c] = 0; if (firm[c]) list.push(c) }
-      for (let c = 0; c < 16; c++) if (!l.over[c] && !firm[c]) list.push(c)
+      for (let c = 0; c < CELLS; c++) if (!l.over[c]) { d[c] = 0; if (firm[c]) list.push(c) }
+      for (let c = 0; c < CELLS; c++) if (!l.over[c] && !firm[c]) list.push(c)
       for (let q = 0; q < list.length; q++) for (const n of around(list[q]!)) if (d[n]! === 99) { d[n] = d[list[q]!]! + 1; exit[n] = list[q]!; list.push(n) }
     }
   }
 
   /** 支えの揺れを写し取り、ずれの大きく違うマスどうしは切り離す */
   private bend(l: Level, u: number, y: number): void {
-    const mean = new Float32Array(16), { lift, ground: { firm, link } } = l
+    const mean = new Float32Array(CELLS), { lift, ground: { firm, link } } = l
     lift.fill(0)
-    for (let c = 0; c < 16; c++) {
+    for (let c = 0; c < CELLS; c++) {
       const b = l.under[c], top = l.top[c]
       if (!b || !top) continue
       if (b.mode === 'squeeze') {
@@ -271,14 +271,14 @@ export class Residue {
         continue
       }
       // 柔体は2刻みぶん進むので、液と同じ時刻を選ぶ
-      const v = b.asleep ? 1 : this.half ? u * 2 : u * 2 - 1
+      const v = b.asleep ? 1 : this.half ? u * 2 : u * 2 - 1, cx = colOf(c), cz = rowOf(c)
       for (let k = 0; k < SPAN * SPAN; k++) {
         const p = top[k]! * 3, o = (c * SPAN * SPAN + k) * 3
-        for (let a = 0; a < 3; a++) lift[o + a] = b.tick0[p + a]! + (b.x[p + a]! - b.tick0[p + a]!) * v - (a === 0 ? (c & 3) + (k % SPAN) / S : a === 1 ? y : (c >> 2) + ((k / SPAN) | 0) / S)
+        for (let a = 0; a < 3; a++) lift[o + a] = b.tick0[p + a]! + (b.x[p + a]! - b.tick0[p + a]!) * v - (a === 0 ? cx + (k % SPAN) / S : a === 1 ? y : cz + ((k / SPAN) | 0) / S)
         mean[c]! += lift[o + 1]! / (SPAN * SPAN)
       }
     }
-    for (let a = 0; a < 16; a++) for (let b = 0; b < 16; b++) link[a * 16 + b] = a === b ? 1 : firm[a] && firm[b] ? 1 - ease(0.12, 0.36, Math.abs(mean[a]! - mean[b]!)) : firm[a] || firm[b] ? 1 : 0
+    for (let a = 0, all = CELLS; a < all; a++) for (let b = 0; b < all; b++) link[a * all + b] = a === b ? 1 : firm[a] && firm[b] ? 1 - ease(0.12, 0.36, Math.abs(mean[a]! - mean[b]!)) : firm[a] || firm[b] ? 1 : 0
   }
 
   /** 溶けきった層の粒を引き取る。位置も濃さも、液膜の最後の形そのまま */
@@ -296,7 +296,7 @@ export class Residue {
   private take(w: Wave, g: Gather, y0: number): void {
     const { swarm: s } = this, now = FILM_END + 1, p = now * g.n, b = p - g.n
     // 混み合うときは、間引いて太らせる
-    const skip = s.n + g.n > SWARM_MAX ? 2 : 1, sunk = Array.from({ length: 16 }, (_, c) => this.sunken(w, y0, c))
+    const skip = s.n + g.n > s.most ? 2 : 1, sunk = Array.from({ length: CELLS }, (_, c) => this.sunken(w, y0, c))
     for (let i = 0; i < g.n; i += skip) {
       if (g.cargo[i]! >= 0 || g.a[p + i]! < 0.03) continue
       const x = g.x[p + i]!, z = g.z[p + i]!
@@ -309,10 +309,10 @@ export class Residue {
 
   /** 膜のうちに、足元が何段下がったか。すき間の上の液は、つながっている隣と同じ高さに付いていく */
   private sunken(w: Wave, y0: number, c: number): number {
-    const own = w.moved.get(y0 * 16 + c), b = this.levels[y0]!.under[c]
+    const own = w.moved.get(y0 * CELLS + c), b = this.levels[y0]!.under[c]
     if (own !== undefined || y0 === 0 || b) return own ?? 0
     let best = 0, d = 9
-    for (let n = 0; n < 16; n++) { const v = w.moved.get(y0 * 16 + n), l = Math.hypot((n & 3) - (c & 3), (n >> 2) - (c >> 2)); if (v !== undefined && l < d) { d = l; best = v } }
+    for (let n = 0; n < CELLS; n++) { const v = w.moved.get(y0 * CELLS + n), l = Math.hypot(colOf(n) - colOf(c), rowOf(n) - rowOf(c)); if (v !== undefined && l < d) { d = l; best = v } }
     return best
   }
 
@@ -325,8 +325,9 @@ export class Residue {
       list.push({ i, v: s.rho[i]! + 0.9 * jitter(i, w.id) - (hid ? 9 : 0) })
     }
     list.sort((a, b) => b.v - a.v)
-    const cores: number[] = [], rest: number[] = []
-    for (const { i } of list) (cores.length < 5 && cores.every(k => s.lv[k] !== s.lv[i] || Math.hypot(s.x[k]! - s.x[i]!, s.z[k]! - s.z[i]!) > 0.95) ? cores : rest).push(i)
+    // 芯の数は、液の広がる面の広さに合わせる
+    const cores: number[] = [], rest: number[] = [], cored = Math.round((5 * CELLS) / 16)
+    for (const { i } of list) (cores.length < cored && cores.every(k => s.lv[k] !== s.lv[i] || Math.hypot(s.x[k]! - s.x[i]!, s.z[k]! - s.z[i]!) > 0.95) ? cores : rest).push(i)
     const at = (sec: number): number => RULES.squeezeTicks + sec * RULES.tickHz
     // 芯のまわりは、芯に近いほど長く残る
     const far = (i: number): number => Math.min(9, ...cores.filter(k => s.lv[k] === s.lv[i]).map(k => Math.hypot(s.x[k]! - s.x[i]!, s.z[k]! - s.z[i]!)))
@@ -343,7 +344,7 @@ export class Residue {
       if (b.mode === 'fall') { this.falling.add(b); continue }
       if (!this.falling.delete(b) || b.mode !== 'rest') continue
       const force = Math.min(1, Math.sqrt(Math.max(0, b.fallFrom - b.fallTo)) / 1.1), by = new Map<number, number[]>()
-      for (const c of b.restCells()) by.set(c[1], [...(by.get(c[1]) ?? []), c[2] * 4 + c[0]])
+      for (const c of b.restCells()) by.set(c[1], [...(by.get(c[1]) ?? []), c[2] * WIDE + c[0]])
       for (const [lv, cells] of by) {
         if (!this.levels[lv]?.live) continue
         this.rings.push({ lv, cells, age: 0, force })
@@ -363,7 +364,7 @@ export class Residue {
       const lv = s.lv[i]!, l = this.levels[lv]!, g = l.ground, from = cellOf(s.px[i]!, s.pz[i]!)
       let c = cellOf(s.x[i]!, s.z[i]!)
       // 同じ高さの番号でも、いま段差のある隣の面へは渡らない。落ちてくる塊の上へ乗り移らないため
-      if (c !== from && g.firm[from] && g.link[from * 16 + c]! < 0.5) { s.x[i] = s.px[i]!; s.z[i] = s.pz[i]!; s.vx[i]! *= -0.2; s.vz[i]! *= -0.2; c = from }
+      if (c !== from && g.firm[from] && g.link[from * CELLS + c]! < 0.5) { s.x[i] = s.px[i]!; s.z[i] = s.pz[i]!; s.vx[i]! *= -0.2; s.vz[i]! *= -0.2; c = from }
       s.aim[i] = g.solid[c]! > 0.9 && g.exit[c]! < 0 ? 0 : 1
       s.amp[i]! += (s.aim[i]! - s.amp[i]!) * (s.aim[i] ? 0.12 : 0.3)
       if (lv === 0 || g.firm[c] || g.solid[c]! > 0.05) continue
@@ -372,7 +373,7 @@ export class Residue {
       if (!g.firm[cellOf(s.px[i]!, s.pz[i]!)]) { s.lv[i] = this.below(lv, c); continue }
       let d = this.drops.find(d => !d.plan && d.y0 === lv && d.since < 0 && Math.hypot(d.x - s.x[i]!, d.z - s.z[i]!) < 0.42)
       if (!d && this.drops.length < this.maxDrops && s.die[i]! - w.t > 90) {
-        const x = Math.min(3.86, Math.max(0.14, s.x[i]!)), z = Math.min(3.86, Math.max(0.14, s.z[i]!))
+        const x = Math.min(WIDE - 0.14, Math.max(0.14, s.x[i]!)), z = Math.min(WIDE - 0.14, Math.max(0.14, s.z[i]!))
         this.drops.push((d = { x, z, y0: lv, y: lv, py: lv, vy: 0, r: 0, pr: 0, since: -16, plan: null, cargo: [] }))
       }
       if (d && d.cargo.length < 6) { d.cargo.push({ col: s.col[i]!, size: s.size[i]!, die: s.die[i]!, wave: s.wave[i]! }); s.drop(i); continue }
@@ -421,7 +422,7 @@ export class Residue {
   private height(l: Level, x: number, z: number): number {
     const c = cellOf(x, z), top = l.top[c], b = l.under[c]
     if (!top || !b) return 0
-    const k = Math.round((z - (c >> 2)) * S) * SPAN + Math.round((x - (c & 3)) * S)
+    const k = Math.round((z - rowOf(c)) * S) * SPAN + Math.round((x - colOf(c)) * S)
     return b.x[top[Math.min(SPAN * SPAN - 1, Math.max(0, k))]! * 3 + 1]! - this.levels.indexOf(l)
   }
 
@@ -448,7 +449,7 @@ export class Residue {
       if (!w) continue
       const x = mix(s.px[i]!, s.x[i]!, u), z = mix(s.pz[i]!, s.z[i]!, u), a = mix(s.pa[i]!, s.amp[i]! * wane(s.die[i]!, w.t), u)
       if (a <= 0.004) continue
-      const from = cellOf(x, z) * 16
+      const from = cellOf(x, z) * CELLS
       field.splat(x, z, s.size[i]!, a, link, from)
       stain(m, x, z, a, s.col[i]!, link, from, s.thin[i]!)
     }
@@ -549,9 +550,9 @@ export class Residue {
     out[0] = out[1] = out[2] = 0
     let sum = 0
     // マスの境目では両側をならす
-    const e = 1e-4, x0 = Math.max(0, Math.floor(x - e)), x1 = Math.min(3, Math.floor(x + e)), z0 = Math.max(0, Math.floor(z - e)), z1 = Math.min(3, Math.floor(z + e))
+    const W = WIDE, e = 1e-4, x0 = Math.max(0, Math.floor(x - e)), x1 = Math.min(W - 1, Math.floor(x + e)), z0 = Math.max(0, Math.floor(z - e)), z1 = Math.min(W - 1, Math.floor(z + e))
     for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) {
-      const c = cz * 4 + cx
+      const c = cz * W + cx
       if (!l.ground.firm[c]) continue
       const u = Math.min(S - 1e-4, Math.max(0, (x - cx) * S)), v = Math.min(S - 1e-4, Math.max(0, (z - cz) * S)), i = Math.floor(u), j = Math.floor(v), p = (c * SPAN * SPAN + j * SPAN + i) * 3
       for (let a = 0; a < 3; a++) out[a]! += mix(mix(l.lift[p + a]!, l.lift[p + 3 + a]!, u - i), mix(l.lift[p + SPAN * 3 + a]!, l.lift[p + SPAN * 3 + 3 + a]!, u - i), v - j)
@@ -570,7 +571,7 @@ export class Residue {
     const l = this.levels[y]!, m = (l.mesh ??= new PoolMesh(this.res))
     const { tint, n, field: { X } } = m, grains = this.grains
     tint.fill(0); grains.length = 0
-    g.each(t, (x, z, _r, a, i) => { stain(m, x, z, a, g.col[i]!, TOGETHER, 0, 0); if (a > 0.05) grains.push(x, z, g.col[i]!) })
+    g.each(t, (x, z, _r, a, i) => { stain(m, x, z, a, g.col[i]!, null, 0, 0); if (a > 0.05) grains.push(x, z, g.col[i]!) })
     // 粒の届かない角や壁ぎわは、いちばん近い粒の色を延ばす
     if (grains.length) for (let k = 0, o = 0; k < n * n; k++, o += 7) {
       if (tint[o + 6]! > FAINT) continue
@@ -608,21 +609,21 @@ export class Residue {
 const wane = (die: number, t: number): number => 1 - ease(die - mix(RESIDUE.fade, RESIDUE.last, ease(END - 60, END - 20, die)), die, t)
 /** 色の重みがこれより小さい点には、粒が届いていない */
 const FAINT = 1e-5
-const TOGETHER = new Float32Array(16).fill(1)
-const clampIn = (v: number): number => Math.min(4 - RESIDUE.wall, Math.max(RESIDUE.wall, v))
-const around = (c: number): number[] => [...((c & 3) > 0 ? [c - 1] : []), ...((c & 3) < 3 ? [c + 1] : []), ...(c > 3 ? [c - 4] : []), ...(c < 12 ? [c + 4] : [])]
+const clampIn = (v: number): number => Math.min(WIDE - RESIDUE.wall, Math.max(RESIDUE.wall, v))
+const around = (c: number): number[] => [...(colOf(c) > 0 ? [c - 1] : []), ...(colOf(c) < WIDE - 1 ? [c + 1] : []), ...(c >= WIDE ? [c - WIDE] : []), ...(c < CELLS - WIDE ? [c + WIDE] : [])]
 /** マスの集まりまでの距離と、離れる向き */
 function away(cells: readonly number[], x: number, z: number): [number, number, number] {
   let d = 9, dx = 0, dz = 0
+  const W = WIDE
   for (const c of cells) {
-    const cx = c & 3, cz = c >> 2, a = x < cx ? x - cx : x > cx + 1 ? x - cx - 1 : 0, b = z < cz ? z - cz : z > cz + 1 ? z - cz - 1 : 0, l = Math.hypot(a, b)
+    const cx = c % W, cz = (c / W) | 0, a = x < cx ? x - cx : x > cx + 1 ? x - cx - 1 : 0, b = z < cz ? z - cz : z > cz + 1 ? z - cz - 1 : 0, l = Math.hypot(a, b)
     if (l < d) { d = l; dx = l ? a / l : 0; dz = l ? b / l : 0 }
   }
   return [d, dx, dz]
 }
 function near(firm: ArrayLike<number>, x: number, z: number): number {
   let best = -1, d = 0.3
-  for (let c = 0; c < 16; c++) if (firm[c]) { const l = away([c], x, z)[0]; if (l < d) { d = l; best = c } }
+  for (let c = 0; c < CELLS; c++) if (firm[c]) { const l = away([c], x, z)[0]; if (l < d) { d = l; best = c } }
   return best
 }
 function slope(q: Float32Array, a: number, b: number, k: number, n: number, res: number, step: number): number {
@@ -633,13 +634,13 @@ function slope(q: Float32Array, a: number, b: number, k: number, n: number, res:
   return a === b ? one(a) : mix(one(a), one(b), k)
 }
 /** 色は、いちばん近い粒のものがほとんどを占める。境目だけが少し混ざる */
-function stain({ n, field: { X }, tint, thin, res }: PoolMesh, x: number, z: number, a: number, color: number, link: ArrayLike<number>, from: number, loose: number): void {
-  const R = 0.64, i2 = 1 / (R * R), j = JELLIES[color % JELLIES.length]!
+function stain({ n, field: { X }, tint, thin, res }: PoolMesh, x: number, z: number, a: number, color: number, link: ArrayLike<number> | null, from: number, loose: number): void {
+  const R = 0.64, i2 = 1 / (R * R), W = WIDE, last = W - 1, j = JELLIES[color % JELLIES.length]!
   const x0 = Math.max(0, Math.ceil((x - R) * res)), x1 = Math.min(n - 1, Math.floor((x + R) * res)), z0 = Math.max(0, Math.ceil((z - R) * res)), z1 = Math.min(n - 1, Math.floor((z + R) * res))
   for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
     const t = 1 - ((X[ix]! - x) ** 2 + (X[iz]! - z) ** 2) * i2
     if (t <= 0) continue
-    const t2 = t * t, t4 = t2 * t2, w = t4 * t4 * a * (link[from + Math.min(3, X[iz]! | 0) * 4 + Math.min(3, X[ix]! | 0)]! + 1e-3), o = (iz * n + ix) * 7
+    const t2 = t * t, t4 = t2 * t2, w = t4 * t4 * a * ((link ? link[from + Math.min(last, X[iz]! | 0) * W + Math.min(last, X[ix]! | 0)]! : 1) + 1e-3), o = (iz * n + ix) * 7
     tint[o]! += w * j.absorb[0]; tint[o + 1]! += w * j.absorb[1]; tint[o + 2]! += w * j.absorb[2]
     tint[o + 3]! += w * j.scatter[0]; tint[o + 4]! += w * j.scatter[1]; tint[o + 5]! += w * j.scatter[2]; tint[o + 6]! += w
     thin[iz * n + ix]! += w * loose

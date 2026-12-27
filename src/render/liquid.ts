@@ -1,4 +1,4 @@
-import type { V3 } from '../game/types'
+import { CELLS, colOf, rowOf, WIDE, type V3 } from '../game/types'
 import { ISO, step5 } from '../physics/shape'
 import { LOOK, RESIDUE } from '../tuning'
 
@@ -19,17 +19,24 @@ const EDGE = [0.045, 0.6] as const
 const DIP = [0.15, 0.85] as const, SWELL = [1.3, 2.7] as const
 
 const f = (v: number): string => v.toFixed(5)
+/** 箱の一辺。いくつかの部品が同じシェーダーに入るので、宣言は一度だけにする */
+export const WIDE_GLSL = /* glsl */ `
+#ifndef WIDE_DECLARED
+#define WIDE_DECLARED
+uniform float uWide;
+#endif
+`
 /**
  * 縁の線と丸みを、濃さの地図 uField から画素ごとに求める。三角形は厚みいっぱいの覆いで、
  * 縁の近くでは視線に沿って本当の断面を探すので、頂点の粗さが形にも反射にも出ない。
  * lay は [厚み。底だけが負, 支えからの高さ, 地図を引く位置xz]。液に当たらなければ false
  */
-export const RIM_GLSL = /* glsl */ `
+export const RIM_GLSL = WIDE_GLSL + /* glsl */ `
 uniform mediump sampler2DArray uField; uniform float uLevel, uRim, uDry, uBody, uFlow; uniform int uSeek;
 const float SHORE = ${f(SHORE)};
 vec3 shore(vec2 p) {
   float N = float(textureSize(uField, 0).x);
-  vec2 q = clamp(p * 0.25, 0.0, 1.0) * (N - 1.0), i = floor(q), f = q - i, g = 1.0 - f;
+  vec2 q = clamp(p / uWide, 0.0, 1.0) * (N - 1.0), i = floor(q), f = q - i, g = 1.0 - f;
   vec2 w0 = g * g * g / 6.0, w1 = (4.0 - 3.0 * f * f * (2.0 - f)) / 6.0, w3 = f * f * f / 6.0, a = w0 + w1, b = 1.0 - a;
   vec2 u = (i - 0.5 + w1 / a) / N, v = (i + 1.5 + w3 / b) / N;
   return (textureLod(uField, vec3(u, uLevel), 0.0).rgb * a.x + textureLod(uField, vec3(v.x, u.y, uLevel), 0.0).rgb * b.x) * a.y
@@ -104,7 +111,7 @@ export const shoulder = (() => {
 export const FLOAT = 0.012
 
 /** 点から四角いマスまでの距離 */
-const apart = (x: number, z: number, c: number): number => { const cx = c & 3, cz = c >> 2; return Math.hypot(Math.max(cx - x, x - cx - 1, 0), Math.max(cz - z, z - cz - 1, 0)) }
+const apart = (x: number, z: number, c: number, W: number): number => { const cx = c % W, cz = (c / W) | 0; return Math.hypot(Math.max(cx - x, x - cx - 1, 0), Math.max(cz - z, z - cz - 1, 0)) }
 
 /** 液が載る面の、マスの境目からの高さ。塊の丸い肩と、塊どうしの溝を含む。揺れは含まない */
 export class Bed {
@@ -115,16 +122,16 @@ export class Bed {
 
   /** beds は同じ高さで支える塊ごとのマス。床なら null */
   constructor(readonly res: number, beds: readonly (readonly V3[])[] | null) {
-    const n = (this.n = res * 4 + 1)
+    const W = WIDE, n = (this.n = res * W + 1)
     this.base = new Float32Array(n * n); this.fill = new Float32Array(n * n)
     if (!beds) return
-    const S = new Float64Array(n * 4), hole: number[] = [], has = new Set(beds.flatMap(b => b.map(c => c[2] * 4 + c[0])))
-    for (let c = 0; c < 16; c++) if (!has.has(c)) hole.push(c)
-    for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) S[i * 4 + c] = step5(i / res - c) - step5(i / res - c - 1)
+    const S = new Float64Array(n * W), hole: number[] = [], has = new Set(beds.flatMap(b => b.map(c => c[2] * WIDE + c[0])))
+    for (let c = 0; c < CELLS; c++) if (!has.has(c)) hole.push(c)
+    for (let i = 0; i < n; i++) for (let c = 0; c < W; c++) S[i * W + c] = step5(i / res - c) - step5(i / res - c - 1)
     for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
       let a = 0, d = 9
-      for (const bed of beds) { let s = 0; for (const c of bed) s += S[ix * 4 + c[0]]! * S[iz * 4 + c[2]]!; a = Math.max(a, s) }
-      for (const c of hole) d = Math.min(d, apart(ix / res, iz / res, c))
+      for (const bed of beds) { let s = 0; for (const c of bed) s += S[ix * W + c[0]]! * S[iz * W + c[2]]!; a = Math.max(a, s) }
+      for (const c of hole) d = Math.min(d, apart(ix / res, iz / res, c, W))
       // 塊の間の溝は液が満たし、空いた側の肩では縁に沿って垂れる
       const low = mix(-RESIDUE.lip, -RESIDUE.groove, ease(0, 0.16, d))
       this.base[iz * n + ix] = Math.max(low, a > ISO + 1e-3 ? shoulder(1 - ISO / a) : -9)
@@ -162,7 +169,7 @@ export class Field {
   private t0: Float32Array; private t1: Float32Array
 
   constructor(readonly res: number) {
-    const n = (this.n = res * 4 + 1), f = () => new Float32Array(n * n)
+    const n = (this.n = res * WIDE + 1), f = () => new Float32Array(n * n)
     this.X = Float64Array.from({ length: n }, (_, i) => i / res)
     this.raw = f(); this.phi = f(); this.gx = f(); this.gz = f(); this.mask = f().fill(1); this.t0 = f(); this.t1 = f()
   }
@@ -171,8 +178,8 @@ export class Field {
   bound(free: ArrayLike<number>): void {
     const { n, X, mask: m } = this, reach = RESIDUE.creep
     m.fill(0)
-    for (let c = 0; c < 16; c++) {
-      const w = free[c]!, cx = c & 3, cz = c >> 2
+    for (let c = 0; c < CELLS; c++) {
+      const w = free[c]!, cx = colOf(c), cz = rowOf(c)
       if (w <= 0) continue
       for (let iz = 0; iz < n; iz++) {
         const z = X[iz]!, dz = Math.max(cz - z, z - cz - 1, 0)
@@ -184,20 +191,20 @@ export class Field {
       }
     }
     // 壁ぎわ
-    for (let i = 0; i < n; i++) { const w = ease(-0.02, 0.1, Math.min(X[i]!, 4 - X[i]!)); if (w < 1) for (let k = 0; k < n; k++) { m[i * n + k]! *= w; m[k * n + i]! *= w } }
+    for (let i = 0; i < n; i++) { const w = ease(-0.02, 0.1, Math.min(X[i]!, WIDE - X[i]!)); if (w < 1) for (let k = 0; k < n; k++) { m[i * n + k]! *= w; m[k * n + i]! *= w } }
   }
 
   clear(): void { this.raw.fill(0) }
   /** 粒を一つ足す。link があれば、つながっていないマスどうしでは混ざらない */
   splat(x: number, z: number, r: number, a: number, link?: ArrayLike<number>, from = 0): void {
-    const { n, res, raw } = this, i2 = 1 / (r * r)
+    const { n, res, raw } = this, i2 = 1 / (r * r), W = WIDE, last = W - 1
     a *= RESIDUE.gain
     const x0 = Math.max(0, Math.ceil((x - r) * res)), x1 = Math.min(n - 1, Math.floor((x + r) * res)), z1 = Math.min(n - 1, Math.floor((z + r) * res))
     for (let iz = Math.max(0, Math.ceil((z - r) * res)); iz <= z1; iz++) {
-      const dz = iz / res - z, cz = from + Math.min(3, (iz / res) | 0) * 4
+      const dz = iz / res - z, cz = from + Math.min(last, (iz / res) | 0) * W
       for (let ix = x0; ix <= x1; ix++) {
         const dx = ix / res - x, t = 1 - (dx * dx + dz * dz) * i2
-        if (t > 0) raw[iz * n + ix]! += (link ? a * link[cz + Math.min(3, (ix / res) | 0)]! : a) * t * t * t
+        if (t > 0) raw[iz * n + ix]! += (link ? a * link[cz + Math.min(last, (ix / res) | 0)]! : a) * t * t * t
       }
     }
   }
@@ -220,8 +227,9 @@ export class Field {
   }
 }
 
-export const SWARM_MAX = 1400
-const H = 0.44, CELL = 0.5, SIDE = 8, LEVELS = 7
+/** 一段のマスあたりに置ける粒と、隣り合う粒の組の数 */
+const GRAINS = 87.5, PAIRS = 2048
+const H = 0.44, CELL = 0.5, LEVELS = 7
 
 /** 粒が動く場。すべてマスの番号(z*4+x)で引く */
 export type Ground = {
@@ -229,7 +237,7 @@ export type Ground = {
   firm: Uint8Array; solid: Float32Array
   /** 塞がれたときに逃げる先のマス。なければ -1 */
   exit: Int8Array
-  /** 二つのマスの液がつながっているか 16×16 */
+  /** 二つのマスの液がつながっているか [マス×マス] */
   link: Float32Array
 }
 export type Mood = {
@@ -243,25 +251,29 @@ export type Mood = {
  */
 export class Swarm {
   n = 0
-  readonly x = new Float32Array(SWARM_MAX); readonly z = new Float32Array(SWARM_MAX)
+  readonly most = GRAINS * CELLS | 0
+  private readonly side = Math.ceil(WIDE / CELL)
+  readonly x = new Float32Array(this.most); readonly z = new Float32Array(this.most)
   /** 前の刻みの位置と濃さ。描画はこの間を結ぶ */
-  readonly px = new Float32Array(SWARM_MAX); readonly pz = new Float32Array(SWARM_MAX); readonly pa = new Float32Array(SWARM_MAX)
-  readonly vx = new Float32Array(SWARM_MAX); readonly vz = new Float32Array(SWARM_MAX)
+  readonly px = new Float32Array(this.most); readonly pz = new Float32Array(this.most); readonly pa = new Float32Array(this.most)
+  readonly vx = new Float32Array(this.most); readonly vz = new Float32Array(this.most)
   /** 濃さ、向かう濃さ、半径 */
-  readonly amp = new Float32Array(SWARM_MAX); readonly aim = new Float32Array(SWARM_MAX); readonly size = new Float32Array(SWARM_MAX)
+  readonly amp = new Float32Array(this.most); readonly aim = new Float32Array(this.most); readonly size = new Float32Array(this.most)
   /** 消え終える刻み */
-  readonly die = new Float32Array(SWARM_MAX)
-  readonly lv = new Uint8Array(SWARM_MAX); readonly col = new Uint8Array(SWARM_MAX); readonly wave = new Uint16Array(SWARM_MAX)
+  readonly die = new Float32Array(this.most)
+  readonly lv = new Uint8Array(this.most); readonly col = new Uint8Array(this.most); readonly wave = new Uint16Array(this.most)
   /** まわりの詰まり具合と、落ち着く詰まり具合 */
-  readonly rho = new Float32Array(SWARM_MAX); readonly rest = new Float32Array(SWARM_MAX)
+  readonly rho = new Float32Array(this.most); readonly rest = new Float32Array(this.most)
   /** 水っぽさ。0なら Mood の粘りと抵抗のまま、1なら RESIDUE.thin の値になる */
-  readonly thin = new Float32Array(SWARM_MAX)
-  private near = new Float32Array(SWARM_MAX)
-  private head = new Int16Array(SIDE * SIDE * LEVELS); private next = new Int16Array(SWARM_MAX)
-  private pair = new Int16Array(65536); private dir = new Float32Array(32768 * 3)
+  readonly thin = new Float32Array(this.most)
+  private near = new Float32Array(this.most)
+  /** いまいるマス。一刻みの間は変わらない */
+  private cell = new Uint8Array(this.most)
+  private head = new Int16Array(this.side * this.side * LEVELS); private next = new Int16Array(this.most)
+  private pair = new Int16Array(PAIRS * CELLS * 2); private dir = new Float32Array(PAIRS * CELLS * 3)
 
   add(x: number, z: number, lv: number, col: number, size: number, amp: number, die: number, wave = 0): number {
-    if (this.n >= SWARM_MAX) return -1
+    if (this.n >= this.most) return -1
     const i = this.n++
     this.x[i] = this.px[i] = x; this.z[i] = this.pz[i] = z; this.vx[i] = this.vz[i] = 0
     this.amp[i] = this.pa[i] = amp; this.aim[i] = 1; this.size[i] = size; this.die[i] = die
@@ -275,22 +287,22 @@ export class Swarm {
 
   /** dt 秒だけ進める。at(level) がその高さの場を返す */
   step(dt: number, at: (lv: number) => Ground | null, mood: Mood): void {
-    const { n, x, z, vx, vz, amp, lv, rho, rest, thin, near, head, next, pair, dir } = this, less = (RESIDUE.thin.visc - mood.visc) / 2, light = RESIDUE.thin.drag - mood.drag
+    const { n, x, z, vx, vz, amp, lv, rho, rest, thin, near, head, next, pair, dir, cell, side: SIDE } = this, all = CELLS, full = PAIRS * all - 1, less = (RESIDUE.thin.visc - mood.visc) / 2, light = RESIDUE.thin.drag - mood.drag
     head.fill(-1)
     for (let i = 0; i < n; i++) {
       const b = (lv[i]! * SIDE + Math.min(SIDE - 1, Math.max(0, (z[i]! / CELL) | 0))) * SIDE + Math.min(SIDE - 1, Math.max(0, (x[i]! / CELL) | 0))
-      next[i] = head[b]!; head[b] = i; rho[i] = near[i] = 0
+      next[i] = head[b]!; head[b] = i; rho[i] = near[i] = 0; cell[i] = cellOf(x[i]!, z[i]!)
     }
     let m = 0
     for (let i = 0; i < n; i++) {
       const cx = Math.min(SIDE - 1, Math.max(0, (x[i]! / CELL) | 0)), cz = Math.min(SIDE - 1, Math.max(0, (z[i]! / CELL) | 0)), g = at(lv[i]!)
       for (let bz = Math.max(0, cz - 1); bz <= Math.min(SIDE - 1, cz + 1); bz++) for (let bx = Math.max(0, cx - 1); bx <= Math.min(SIDE - 1, cx + 1); bx++)
         for (let j = head[(lv[i]! * SIDE + bz) * SIDE + bx]!; j >= 0; j = next[j]!) {
-          if (j >= i || m >= 32767) continue
+          if (j >= i || m >= full) continue
           let dx = x[j]! - x[i]!, dz = z[j]! - z[i]!
           const d2 = dx * dx + dz * dz
           if (d2 >= H * H) continue
-          if (g && g.link[cellOf(x[i]!, z[i]!) * 16 + cellOf(x[j]!, z[j]!)]! < 0.5) continue
+          if (g && g.link[cell[i]! * all + cell[j]!]! < 0.5) continue
           let d = Math.sqrt(d2)
           if (d < 1e-4) { dx = jitter(i, j) - 0.5; dz = jitter(j, i) - 0.5; d = Math.hypot(dx, dz) || 1 }
           const w = 1 - Math.sqrt(d2) / H
@@ -307,14 +319,15 @@ export class Swarm {
       vx[i]! += (ax - ux) * amp[j]!; vz[i]! += (az - uz) * amp[j]!
       vx[j]! -= (ax - ux) * amp[i]!; vz[j]! -= (az - uz) * amp[i]!
     }
+    const R = RESIDUE.wall, far = WIDE - R
     for (let i = 0; i < n; i++) {
       const g = at(lv[i]!)
       let kx = 0, kz = 0
       if (g) {
-        const c = cellOf(x[i]!, z[i]!), s = g.solid[c]!, e = g.exit[c]!
+        const c = cell[i]!, s = g.solid[c]!, e = g.exit[c]!
         if (s > 0.02 && e >= 0) {
           // 塊が載ってくるところから、いちばん近い空きへ押し出される
-          const ex = (e & 3) - (c & 3), ez = (e >> 2) - (c >> 2)
+          const ex = colOf(e) - colOf(c), ez = rowOf(e) - rowOf(c)
           kx = ex * RESIDUE.squeeze * s; kz = ez * RESIDUE.squeeze * s
         }
       }
@@ -323,10 +336,9 @@ export class Swarm {
       const top = 5, l = Math.hypot(vx[i]!, vz[i]!), q = l > top ? top / l : 1
       vx[i]! *= q; vz[i]! *= q
       x[i]! += (vx[i]! + kx) * dt; z[i]! += (vz[i]! + kz) * dt
-      const R = RESIDUE.wall
-      if (x[i]! < R) { x[i] = R; vx[i] = Math.max(0, vx[i]!) } else if (x[i]! > 4 - R) { x[i] = 4 - R; vx[i] = Math.min(0, vx[i]!) }
-      if (z[i]! < R) { z[i] = R; vz[i] = Math.max(0, vz[i]!) } else if (z[i]! > 4 - R) { z[i] = 4 - R; vz[i] = Math.min(0, vz[i]!) }
+      if (x[i]! < R) { x[i] = R; vx[i] = Math.max(0, vx[i]!) } else if (x[i]! > far) { x[i] = far; vx[i] = Math.min(0, vx[i]!) }
+      if (z[i]! < R) { z[i] = R; vz[i] = Math.max(0, vz[i]!) } else if (z[i]! > far) { z[i] = far; vz[i] = Math.min(0, vz[i]!) }
     }
   }
 }
-export const cellOf = (x: number, z: number): number => Math.min(3, Math.max(0, z | 0)) * 4 + Math.min(3, Math.max(0, x | 0))
+export const cellOf = (x: number, z: number): number => { const W = WIDE; return Math.min(W - 1, Math.max(0, z | 0)) * W + Math.min(W - 1, Math.max(0, x | 0)) }

@@ -80,10 +80,16 @@ kbd { display: none; font: 700 12px/1.2 var(--round); letter-spacing: .02em; }
 .sheet.open { display: flex; }
 .sheet > * { flex: none; }
 #start { pointer-events: none; }
-#start > button { pointer-events: auto; }
+#start > :is(button, fieldset) { pointer-events: auto; }
 h1 { line-height: 0; }
 h1 svg { width: 100%; height: auto; stroke-width: 18; }
-#start .drop { margin-top: calc(var(--cell) * .22); min-height: calc(var(--cell) * .86); border-radius: calc(var(--cell) * .2); font-size: calc(var(--cell) * .28); }
+/* 箱の広さ。題名の4マスを二つに分け、選んだほうを線で囲む */
+#wide { display: flex; min-width: 0; margin-top: calc(var(--cell) * .2); padding: 0; border: 0; }
+#wide label { flex: 1; display: grid; place-items: center; min-height: max(44px, calc(var(--cell) * .62)); border-radius: calc(var(--cell) * .2); font-size: max(16px, calc(var(--cell) * .24)); cursor: pointer; }
+#wide input { position: absolute; opacity: 0; pointer-events: none; }
+#wide label:has(:checked) { box-shadow: inset 0 0 0 3px var(--ink); }
+#wide label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
+#start .drop { margin-top: calc(var(--cell) * .14); min-height: calc(var(--cell) * .86); border-radius: calc(var(--cell) * .2); font-size: calc(var(--cell) * .28); }
 #start p { margin-top: 20px; }
 
 .settings { margin: 20px 0 12px; }

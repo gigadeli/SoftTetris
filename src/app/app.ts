@@ -1,6 +1,6 @@
 import { JellyAudio } from '../audio/engine'
 import { Game, type GameEvent } from '../game/game'
-import type { Axis } from '../game/types'
+import { WIDE, type Axis, type Wide } from '../game/types'
 import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
 import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
@@ -8,7 +8,7 @@ import { landingsAhead, meltAhead, murmuring, sounding } from './ahead'
 import { Grip, reach, type Point } from './grip'
 import { ICONS } from './icons'
 import { Stage, guideCells, guideMarks, occluders } from './stage'
-import { KEY, load, parse, raise, save, type Saved } from './store'
+import { ahead, bestKey, KEY, load, marks, parse, raise, save, type Saved } from './store'
 import { Toy } from './toy'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T
@@ -97,6 +97,8 @@ export class App {
     this.applyQuality(this.saved.quality === 'auto' ? (coarse ? 'medium' : 'high') : this.saved.quality)
     this.view.wall = this.saved.wallOpacity / 100
     this.view.rig.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    // 検証場の固定例は、どれも標準の広さで作ってある
+    if (!lab) this.stage.widen(this.saved.wide)
     this.bind()
     this.show('start')
     addEventListener('resize', () => this.layout())
@@ -112,8 +114,8 @@ export class App {
 
   /** 接点をカメラ座標に直し、左右と奥行きを返す */
   private hear(p: readonly [number, number, number]): { pan: number; depth: number } {
-    const a = this.view.rig.azimuth, x = p[0] - 2, z = p[2] - 2
-    return { pan: Math.max(-1, Math.min(1, (x * Math.cos(a) - z * Math.sin(a)) / 2.4)), depth: Math.max(0, Math.min(1, 0.5 - (x * Math.sin(a) + z * Math.cos(a)) / 5)) }
+    const a = this.view.rig.azimuth, x = p[0] - WIDE / 2, z = p[2] - WIDE / 2
+    return { pan: Math.max(-1, Math.min(1, (x * Math.cos(a) - z * Math.sin(a)) / (WIDE / 2 + 0.4))), depth: Math.max(0, Math.min(1, 0.5 - (x * Math.sin(a) + z * Math.cos(a)) / (WIDE + 1))) }
   }
 
   private applyQuality(q: QualityName): void { this.view.resScale = 1; this.view.setQuality(q); PHYS.substeps = QUALITY[q].substeps; this.seenFrames = 0 }
@@ -136,11 +138,20 @@ export class App {
     const rig = this.view.rig
     rig.turn = 0; rig.top = false
     this.pressTop()
-    if (s === 'game') { rig.base = CAMERA.azimuth; rig.frameTop = 7.3; rig.frameHalf = 2.3; rig.frameLow = -0.45; rig.frameX = rig.frameZ = 2 }
+    if (s === 'game') { rig.base = CAMERA.azimuth; rig.frameTop = 7.3; rig.frameHalf = WIDE / 2 + 0.3; rig.frameLow = -0.45; rig.frameX = rig.frameZ = WIDE / 2 }
     else { this.toy.setup(s === 'start' ? 'normal' : this.toy.kind); this.frameToy(); this.tint(0) }
+    for (const r of this.widths) r.checked = +r.value === WIDE
     $('dock').classList.remove('done')
     this.onToy?.()
     this.layout()
+  }
+
+  private get widths(): NodeListOf<HTMLInputElement> { return document.querySelectorAll('#wide input') }
+  /** 最初の画面で箱の広さを選ぶ。選んだ広さは、次に開いたときも残る */
+  private choose(wide: Wide): void {
+    save(this.saved, { wide })
+    this.stage.widen(wide)
+    this.show('start')
   }
 
   /** 基準シーンでは、落ちて受け止める範囲だけを大きく映す。遊びの途中では寄らない */
@@ -177,7 +188,7 @@ export class App {
   startGame(seed?: number): void {
     this.stage.reset()
     this.ranked = seed === undefined && !this.lab
-    this.bestBefore = this.saved.bestScore
+    this.bestBefore = this.saved[bestKey('bestScore', WIDE)]
     this.session++
     this.game = new Game(seed ?? (Math.random() * 2 ** 32) >>> 0)
     this.game.autoDropSec = this.saved.auto
@@ -247,6 +258,7 @@ export class App {
     addEventListener('keydown', () => this.grip.abandon(), { capture: true })
 
     $('play').onclick = () => this.startGame()
+    for (const r of this.widths) r.onchange = () => this.choose(+r.value as Wide)
     $('pause').onclick = () => this.setPaused(true)
     $('resume').onclick = () => this.setPaused(false)
     $('restart').onclick = () => { this.audio.resume(); if (this.screen === 'toy') this.show('toy'); else this.startGame() }
@@ -286,7 +298,7 @@ export class App {
   private adopt(next: Saved): void {
     const s = this.saved, was = { ...s }
     Object.assign(s, next); raise(s, was)
-    if (s.bestScore > next.bestScore || s.bestCleared > next.bestCleared || s.bestChain > next.bestChain) save(s, {})
+    if (ahead(s, next)) save(s, {})
     $<HTMLInputElement>('volume').value = String(Math.round(s.volume * 100)); $<HTMLSelectElement>('auto').value = String(s.auto); $<HTMLSelectElement>('quality').value = s.quality
     if (s.volume !== was.volume) this.audio.setVolume(s.volume)
     if (s.muted !== was.muted) { this.audio.setMuted(s.muted); this.muteIcon() }
@@ -481,7 +493,7 @@ export class App {
   /** 合計をすぐに書き換え、消したときは内訳をそばに短く出す。自己ベストは越えた時点で残す */
   private scored(score: number, why = '', gain = 0): void {
     this.bump('score', score)
-    if (this.ranked && score > this.saved.bestScore) save(this.saved, { bestScore: score })
+    if (this.ranked && score > this.saved[bestKey('bestScore', WIDE)]) save(this.saved, marks(WIDE, { bestScore: score }))
     if (!gain) return
     const e = $('gain'), [b, a] = e.children as unknown as [HTMLElement, HTMLElement]
     a.textContent = why; b.textContent = `+${digits(gain)}`
@@ -499,10 +511,10 @@ export class App {
   private finish(): void {
     const g = this.game, s = this.saved
     raise(s)   // 遊んでいる間に別のタブが残した記録とも比べる
-    const best = Math.max(s.bestScore, this.ranked ? g.score : 0), fresh = this.ranked && g.score > this.bestBefore && g.score >= s.bestScore
+    const top = s[bestKey('bestScore', WIDE)], best = Math.max(top, this.ranked ? g.score : 0), fresh = this.ranked && g.score > this.bestBefore && g.score >= top
     $('rscore').textContent = digits(g.score); $('rbest').textContent = fresh ? '自己ベスト更新' : best ? `自己ベスト ${digits(best)}` : ''
     $('rtotal').textContent = g.cleared ? `${digits(g.cleared)}面　${digits(g.bestChain)}れんさ` : ''
-    if (this.ranked) save(s, { bestCleared: g.cleared, bestChain: g.bestChain })
+    if (this.ranked) save(s, marks(WIDE, { bestCleared: g.cleared, bestChain: g.bestChain }))
     window.setTimeout(() => {
       if (this.game !== g || this.screen !== 'game' || this.skipOver) return
       this.over = true; $('over').classList.add('open'); this.layout(); $('again').focus({ preventScroll: true })

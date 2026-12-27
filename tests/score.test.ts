@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { KEY, load, parse, save, type Saved } from '../src/app/store'
+import { ahead, KEY, load, marks, parse, save, type Saved } from '../src/app/store'
 import { Game, waveScore, type GameEvent } from '../src/game/game'
 import { ROTATIONS, SHAPES, applyMat } from '../src/game/shapes'
+import { WIDES } from '../src/game/types'
 
 const OPEN = ['####', '####', '####', '###.'], HOLE = ['.###', '####', '####', '####'], DOT = ['#...', '....', '....', '....']
 /** 下から順に積んだ層へ、縦に立てた2マスの棒を (3,3) へ落とす。表の5例 */
@@ -58,15 +59,15 @@ describe('得点', () => {
 describe('保存', () => {
   it('以前の保存は、記録と設定を保ったまま0点と壁100から始まる', () => {
     const s = parse('{"volume":0.3,"muted":true,"quality":"low","auto":7,"bestCleared":12,"bestChain":3,"hinted":true}')
-    expect(s).toEqual({ volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 0, bestCleared: 12, bestChain: 3, wallOpacity: 100, hinted: true, guided: false })
+    expect(s).toEqual({ volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 0, bestCleared: 12, bestChain: 3, bestScore5: 0, bestCleared5: 0, bestChain5: 0, wide: 4, wallOpacity: 100, hinted: true, guided: false })
   })
   it.each([['0', 0], ['0.4', 0], ['37', 37], ['100', 100], ['250', 100], ['-5', 0], ['null', 100], ['"50"', 100], ['{}', 100]])('壁の濃さ %s は %i になる', (v, want) => {
     expect(parse(`{"wallOpacity":${v}}`).wallOpacity).toBe(want)
   })
   it.each([['1230', 1230], ['-4', 0], ['null', 0], ['"9"', 0], ['12.7', 12]])('自己ベスト %s は %i になる', (v, want) => { expect(parse(`{"bestScore":${v}}`).bestScore).toBe(want) })
   it('壊れた項目だけを初期値へ戻し、ほかの設定と記録は保つ', () => {
-    const good = { volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 1230, bestCleared: 12, bestChain: 3, wallOpacity: 0, hinted: true, guided: true }, base = parse(null)
-    for (const [k, bad] of [['quality', ['broken', 'toString', '', null, 3, {}]], ['volume', ['0.5', null, {}]], ['muted', ['no', null, 1]], ['auto', ['7', null, 5, -1]], ['bestScore', ['x', null]], ['bestCleared', ['x', null]], ['bestChain', ['x', []]], ['wallOpacity', ['x', null]], ['hinted', [1]], ['guided', ['yes']]] as [keyof Saved, unknown[]][])
+    const good = { volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 1230, bestCleared: 12, bestChain: 3, bestScore5: 640, bestCleared5: 5, bestChain5: 2, wide: 5, wallOpacity: 0, hinted: true, guided: true }, base = parse(null)
+    for (const [k, bad] of [['quality', ['broken', 'toString', '', null, 3, {}]], ['volume', ['0.5', null, {}]], ['muted', ['no', null, 1]], ['auto', ['7', null, 5, -1]], ['bestScore', ['x', null]], ['bestCleared', ['x', null]], ['bestChain', ['x', []]], ['bestScore5', ['x', null]], ['wide', ['5', 3, 6, null]], ['wallOpacity', ['x', null]], ['hinted', [1]], ['guided', ['yes']]] as [keyof Saved, unknown[]][])
       for (const v of bad) expect(parse(JSON.stringify({ ...good, [k]: v })), `${k} ${JSON.stringify(v)}`).toEqual({ ...good, [k]: base[k] })
     expect(parse('{"volume":9}').volume).toBe(1); expect(parse('{"volume":-1}').volume).toBe(0)
   })
@@ -86,6 +87,17 @@ describe('保存', () => {
       save(b, { muted: true }); save(b, { bestScore: 40 }); save(b, { bestCleared: 1, bestChain: 1 })
       expect(load()).toMatchObject({ bestScore: 1230, bestCleared: 9, bestChain: 4, guided: true, wallOpacity: 0, muted: true })
       expect(b).toMatchObject({ bestScore: 1230, bestCleared: 9, bestChain: 4 })
+    })
+    it('広さごとの記録は混ざらず、別のタブの高いほうも残る', () => {
+      const a = load(), b = load()
+      save(a, marks(4, { bestScore: 500, bestCleared: 6 })); save(b, marks(5, { bestScore: 90, bestChain: 3 })); save(a, marks(5, { bestScore: 40 })); save(b, { wide: 5 })
+      expect(load()).toMatchObject({ bestScore: 500, bestCleared: 6, bestChain: 0, bestScore5: 90, bestCleared5: 0, bestChain5: 3, wide: 5 })
+      expect(a.wide).toBe(4)
+      expect([ahead(a, b), ahead(b, parse(null)), ahead(parse(null), b)]).toEqual([false, true, false])
+    })
+    it('選べる広さは、どれも読み戻せる', () => {
+      const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8'), of = [...html.matchAll(/name="wide" value="(\d)"/g)].map(m => +m[1]!)
+      expect(of).toEqual([...WIDES]); for (const wide of of) expect(parse(JSON.stringify({ wide })).wide).toBe(wide)
     })
     it('同じ設定は、あとから替えたほうが残る', () => { const a = load(), b = load(); save(a, { volume: 0.2 }); save(b, { volume: 0.6 }); save(a, { muted: true }); expect(load()).toMatchObject({ volume: 0.6, muted: true }) })
     it('保存できない端末でも、その場の設定と記録は保つ', () => {

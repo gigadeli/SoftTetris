@@ -1,5 +1,5 @@
 import { slerpTo } from '../game/carry'
-import type { BlobId, V3 } from '../game/types'
+import { WIDE, type BlobId, type V3 } from '../game/types'
 import { PHYS, RULES } from '../tuning'
 import type { SoftBody } from './body'
 
@@ -273,9 +273,9 @@ export class World {
       const t = 1.5 / PHYS.hz
       if (y + Math.min(0, vy) * t < reach) this.planeContact(b, i, 0, 1, 0, y, -vy, FLOOR)
       if (x + Math.min(0, vx) * t < reach) this.planeContact(b, i, 1, 0, 0, x, -vx, WALL)
-      if (4 - x - Math.max(0, vx) * t < reach) this.planeContact(b, i, -1, 0, 0, 4 - x, vx, WALL)
+      if (WIDE - x - Math.max(0, vx) * t < reach) this.planeContact(b, i, -1, 0, 0, WIDE - x, vx, WALL)
       if (z + Math.min(0, vz) * t < reach) this.planeContact(b, i, 0, 0, 1, z, -vz, WALL)
-      if (4 - z - Math.max(0, vz) * t < reach) this.planeContact(b, i, 0, 0, -1, 4 - z, vz, WALL)
+      if (WIDE - z - Math.max(0, vz) * t < reach) this.planeContact(b, i, 0, 0, -1, WIDE - z, vz, WALL)
     }
   }
 
@@ -502,7 +502,7 @@ export class World {
         }
         C = nx * px + ny * py + nz * pz
       } else {
-        C = nx * px + ny * py + nz * pz + (nx < 0 || nz < 0 ? 4 : 0)
+        C = nx * px + ny * py + nz * pz + (nx < 0 || nz < 0 ? WIDE : 0)
       }
       if (C >= 0) continue
       const lam = -C / (w + alpha)

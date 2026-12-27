@@ -1,15 +1,15 @@
 import * as THREE from 'three'
 import { curve } from '../curve'
-import { SIZE, type V3 } from '../game/types'
+import { CELLS, SIZE, WIDE, type V3 } from '../game/types'
 import type { Bond, Side } from '../physics/bonds'
 import type { SoftBody } from '../physics/body'
 import { FUSE, JELLIES } from '../tuning'
 
 const depth = curve(FUSE.depth), streak = curve(FUSE.streak)
-const [NX, NY, NZ] = SIZE
+const NY = SIZE[1]
 const clamp = (x: number): number => Math.min(1, Math.max(0, x))
 const smooth = (a: number, b: number, x: number): number => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t) }
-const at = (c: V3): number => (c[1] < 0 || c[1] >= NY || c[0] < 0 || c[0] >= NX || c[2] < 0 || c[2] >= NZ ? -1 : (c[1] * NZ + c[2]) * NX + c[0])
+const at = (c: V3): number => (c[1] < 0 || c[1] >= NY || c[0] < 0 || c[0] >= WIDE || c[2] < 0 || c[2] >= WIDE ? -1 : (c[1] * WIDE + c[2]) * WIDE + c[0])
 
 /** 色がにじむ深さと、筋の長さ。先に入り込む側と、遅れて回り込む側で少し違う */
 export function spread(b: Bond): { d: number; pos: number; neg: number; on: number } {
@@ -79,7 +79,7 @@ export class Blend {
   absorb!: THREE.Data3DTexture
   scatter!: THREE.Data3DTexture
   private cells = new Map<string, Cell>()
-  private shown: (Cell | null)[] = Array.from({ length: NX * NY * NZ }, () => null)
+  private shown: (Cell | null)[] = Array.from({ length: CELLS * NY }, () => null)
   private stamp = -1
   private turn = 0
   private dirty = false
@@ -102,7 +102,7 @@ export class Blend {
 
   private make(): void {
     const n = this.res, all = n * n * n, tex = (): THREE.Data3DTexture => {
-      const t = new THREE.Data3DTexture(new Uint8Array(NX * NY * NZ * all * 4), NX * n, NY * n, NZ * n)
+      const t = new THREE.Data3DTexture(new Uint8Array(CELLS * NY * all * 4), WIDE * n, NY * n, WIDE * n)
       t.format = THREE.RGBAFormat; t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true
       return t
     }
@@ -213,15 +213,15 @@ export class Blend {
     if (a && s) this.rows(i, (o, len, k) => { this.A.set(a.subarray(k, k + len), o); this.S.set(s.subarray(k, k + len), o) })
   }
   private rows(i: number, f: (o: number, len: number, k: number) => void): void {
-    const n = this.res, cx = i % NX, cz = Math.floor(i / NX) % NZ, cy = Math.floor(i / NX / NZ), len = n * 4
-    for (let z = 0, k = 0; z < n; z++) for (let y = 0; y < n; y++, k += len) f((((cz * n + z) * NY * n + cy * n + y) * NX * n + cx * n) * 4, len, k)
+    const n = this.res, cx = i % WIDE, cz = Math.floor(i / WIDE) % WIDE, cy = Math.floor(i / CELLS), len = n * 4
+    for (let z = 0, k = 0; z < n; z++) for (let y = 0; y < n; y++, k += len) f((((cz * n + z) * NY * n + cy * n + y) * WIDE * n + cx * n) * 4, len, k)
     this.dirty = true
   }
 
   /** 面ごとに、面の中の位置で決まる値を先に並べ、奥行きだけを内側で回す */
   private paint(c: Cell): void {
     const { res: n, veins, q, sum, sq, top, mixA, mixS, close } = this, own = JELLIES[c.color % JELLIES.length]!, all = n * n * n
-    const world = [c.at % NX, Math.floor(c.at / NX / NZ), Math.floor(c.at / NX) % NZ] as const, groups = new Map<number, Near[]>(), step = [1, n, n * n] as const
+    const world = [c.at % WIDE, Math.floor(c.at / CELLS), Math.floor(c.at / WIDE) % WIDE] as const, groups = new Map<number, Near[]>(), step = [1, n, n * n] as const
     for (const e of c.near) { const g = groups.get(e.group); if (g) g.push(e); else groups.set(e.group, [e]) }
     sum.fill(0); sq.fill(0); top.fill(0); close.fill(0); mixA.fill(0); mixS.fill(0)
     let used = false

@@ -1,4 +1,4 @@
-import { SIZE, cellKey, type BlobId, type V3 } from './types'
+import { CELLS, SIZE, cellKey, type BlobId, type V3 } from './types'
 import { normalizeCells, orientations } from './shapes'
 
 export type Blob = { id: BlobId; color: number; cells: V3[] }
@@ -12,13 +12,12 @@ export type ClearWave = {
   fragments: Fragment[]
 }
 
-const [W, H, D] = SIZE
 /** 列ごとの「最上部セル+1」。heights[z][x] */
 export type Heights = number[][]
 
 /** 正規化済みの形を (u,v) に置いたときの着地点。ガイド・配置・終了判定のすべてがここを通る。 */
 export function landing(heights: Heights, local: readonly V3[], u: number, v: number): Placement | null {
-  const bottom = new Map<number, number>()
+  const [W, H, D] = SIZE, bottom = new Map<number, number>()
   let top = 0
   for (const [x, y, z] of local) {
     const wx = x + u, wz = z + v
@@ -33,7 +32,7 @@ export function landing(heights: Heights, local: readonly V3[], u: number, v: nu
 }
 
 export function placements(heights: Heights, shape: readonly V3[]): { cells: V3[]; at: Placement }[] {
-  const out: { cells: V3[]; at: Placement }[] = []
+  const [W, , D] = SIZE, out: { cells: V3[]; at: Placement }[] = []
   for (const o of orientations(shape))
     for (let v = 0; v < D; v++) for (let u = 0; u < W; u++) {
       const at = landing(heights, o, u, v)
@@ -79,13 +78,13 @@ export class Board {
   }
 
   heights(): Heights {
-    const h: Heights = Array.from({ length: D }, () => new Array<number>(W).fill(0))
+    const [W, , D] = SIZE, h: Heights = Array.from({ length: D }, () => new Array<number>(W).fill(0))
     for (const b of this.blobs.values()) for (const [x, y, z] of b.cells) h[z]![x] = Math.max(h[z]![x]!, y + 1)
     return h
   }
 
   add(cells: readonly V3[], color = 0, id = this.allocId()): Blob {
-    const g = this.grid()
+    const [W, H, D] = SIZE, g = this.grid()
     for (const c of cells) {
       if (c[0] < 0 || c[0] >= W || c[1] < 0 || c[1] >= H || c[2] < 0 || c[2] >= D) throw new Error(`盤外 ${cellKey(c)}`)
       if (g.has(cellKey(c))) throw new Error(`重複 ${cellKey(c)}`)
@@ -96,9 +95,9 @@ export class Board {
   }
 
   fullLayers(): number[] {
-    const n = new Array<number>(H).fill(0)
+    const n = new Array<number>(SIZE[1]).fill(0)
     for (const b of this.blobs.values()) for (const c of b.cells) n[c[1]]!++
-    return n.flatMap((k, y) => (k === W * D ? [y] : []))
+    return n.flatMap((k, y) => (k === CELLS ? [y] : []))
   }
 
   /** 完成層を一括で除き、塊ごとに分け、全片を同時に落とした結果までを確定する。なければ null。 */

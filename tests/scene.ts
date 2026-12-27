@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { Stage } from '../src/app/stage'
 import { Game } from '../src/game/game'
 import { ROTATIONS, type ShapeName } from '../src/game/shapes'
-import type { V3 } from '../src/game/types'
+import { WIDE, type V3 } from '../src/game/types'
 import type { SoftBody } from '../src/physics/body'
 import { buildSurface } from '../src/physics/shape'
 import { Skin } from '../src/physics/skin'
@@ -45,14 +45,14 @@ export function board(of: string | Case | Laid, wet?: QualityName) {
     if (n === 'clear') residue.clear()
   } }) as unknown as JellyRenderer
   const s = new Stage(view), log: { at: number; k: Contact }[] = []
-  c.layers.forEach((L, y) => L.forEach((row, z) => { for (let x = 0; x < 4; x++) if (row[x] === '#') {
+  c.layers.forEach((L, y) => L.forEach((row, z) => { for (let x = 0; x < WIDE; x++) if (row[x] === '#') {
     const cells: V3[] = [[x, y, z]]; if (row[x + 1] === '#') cells.push([++x, y, z])
     const b = g.board.add(cells, y % 6); s.place(b.id, b.cells, b.color)
   } }))
   const goal = !c.shape ? '' : key(c.local.map(v => [v[0] + c.originXZ[0], v[1] + c.expected.landingY, v[2] + c.originXZ[1]]))
   const back = g.drain()
   let last: ReturnType<Game['drain']> = []
-  if (c.shape) find: for (const mat of ROTATIONS) for (let x = 0; x < 4; x++) for (let z = 0; z < 4; z++) {
+  if (c.shape) find: for (const mat of ROTATIONS) for (let x = 0; x < WIDE; x++) for (let z = 0; z < WIDE; z++) {
     g.hold(c.shape, 0, { mat, x, z }); last = g.drain()
     const t = g.target()
     if (t && key(t.cells) === goal) break find
