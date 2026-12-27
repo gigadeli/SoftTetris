@@ -7,8 +7,8 @@ export const TIME = {
   count: 3000,      // そろってから始まるまで
   away: 20_000,     // 一試合で離れていてよい合計
   grace: 15_000,    // 時間切れのあと、最後の手が片づくのを待つ長さ
-  silent: 15_000,   // 合図がこれだけ途絶えたら、切れたとみなす
-  look: 10_000,     // 試合中に、途絶えていないかを見る間隔
+  silent: 8000,     // 合図がこれだけ途絶えたら、切れたとみなす
+  look: 5000,       // 試合中に、途絶えていないかを見る間隔
   idle: 600_000,    // 誰も何もしない部屋を閉じるまで
   late: 2000,       // 始まりの知らせを受け損ねた人が、入り直せる長さ
 }
@@ -87,6 +87,7 @@ export class Room {
     const t = this.table, s = t.seats[i]
     if (!s) return
     s.seen = now
+    this.alive(i, now)
     switch (m.t) {
       case 'hello': return
       case 'ready':
@@ -131,6 +132,8 @@ export class Room {
   wake(now: number, alive: (i: number) => number | null): boolean {
     const t = this.table
     if (t.phase !== 'play') return now >= t.idleAt
+    // 途絶えていた合図が、同じつながりのまま戻っていた
+    t.seats.forEach((s, i) => { const last = s!.here ? null : alive(i); if (last !== null && now - last < TIME.silent) this.alive(i, now) })
     if (now >= t.lookAt) {
       t.lookAt = now + TIME.look
       t.seats.forEach((s, i) => {
@@ -152,6 +155,9 @@ export class Room {
 
   private limit(s: Seat): number { return s.since! + TIME.away - s.spent }
   private send(to: number, m: Down): void { this.post.push({ to, m }) }
+
+  /** 離れたとみなした席から、また合図が届いた */
+  private alive(i: number, now: number): void { const s = this.table.seats[i]!; if (!s.here) { s.here = true; this.back(i, now) } }
 
   private absent(i: number, now: number): void {
     const t = this.table, s = t.seats[i]!

@@ -1,6 +1,7 @@
 import { PING, PONG, type Down, type Up } from './talk'
 
-const BEAT = 5000, SILENT = 12_000
+// 離れていてよいのは合わせて20秒。気づくのとつなぎ直すのを、その半分ほどで終える
+const BEAT = 2000, SILENT = 6000
 
 /**
  * 部屋との一本のつながり。切れたら、閉じるまでつなぎ直し続ける。
@@ -13,10 +14,13 @@ export class Link {
   private heardAt = 0
   private again = 0
   private readonly beat: number
+  private readonly offline = (): void => { const ws = this.ws; if (ws) { this.drop(); ws.close() } }
+  private readonly online = (): void => this.nudge()
 
   /** state は、つながりが切れたとき・戻ったときに呼ぶ */
   constructor(private readonly url: string, private readonly hello: () => Up, private readonly heard: (m: Down) => void, private readonly state: (on: boolean) => void) {
     this.beat = window.setInterval(() => this.check(), BEAT)
+    addEventListener('offline', this.offline); addEventListener('online', this.online)
     this.open()
   }
 
@@ -28,6 +32,7 @@ export class Link {
   close(): void {
     this.closed = true
     clearInterval(this.beat); clearTimeout(this.again)
+    removeEventListener('offline', this.offline); removeEventListener('online', this.online)
     this.ws?.close(); this.ws = null
   }
 
@@ -55,7 +60,7 @@ export class Link {
     this.ws = null
     if (this.closed) return
     this.state(false)
-    this.again = window.setTimeout(() => this.open(), Math.min(4000, 400 * 2 ** this.tries++) * (0.7 + Math.random() * 0.6))
+    this.again = window.setTimeout(() => this.open(), Math.min(2000, 400 * 2 ** this.tries++) * (0.7 + Math.random() * 0.6))
   }
 
   /** 電波が消えても、切れたと知らされないことがある。返事が途絶えたら、こちらから切ってつなぎ直す */

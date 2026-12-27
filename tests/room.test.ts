@@ -114,6 +114,10 @@ describe('離れたとき', () => {
   it('切れたと知らされなくても、合図が途絶えれば離れたとみなす', () => {
     const h = table(); h.play(); h.alive[1] = null; h.pass(TIME.look); expect(h.last(0, 'gone')!.on).toBe(true); h.pass(TIME.away); expect(h.end()).toEqual(['you', 'rival', 'gone'])
   })
+  it('途絶えた合図が、つなぎ直さずに戻っても、離れたままにはならない', () => {
+    const h = table(); h.play(); h.alive[1] = null; h.pass(TIME.look); expect(h.last(0, 'gone')!.on).toBe(true); h.alive[1] = 0; h.pass(TIME.away); expect(h.last(0, 'gone')!.on).toBe(false); h.pass(TIME.away); expect(h.t.phase).toBe('play')
+    h.left(1); h.now += 3000; h.turn(1, 1, 10); expect(h.last(0, 'gone')!.on).toBe(false); expect(h.last(0, 'rival')!.score).toBe(10)
+  })
   it('読み込み直した人は負けになり、同じ席で次を待てる。始まってすぐなら、まだ入り直せる', () => {
     const h = table(); h.play(); h.now += 5000; h.left(0); expect(h.hello(0, 0)).toBe(0); expect(h.last(1, 'end')).toMatchObject({ win: 'you', why: 'gone' }); expect(h.last(0, 'room')!.rival).toBe('here')
     const d = table(); d.play(); d.left(0); d.now += 500; d.hello(0, 0); expect(d.t.phase).toBe('play'); expect(d.last(0, 'start')).toMatchObject({ game: 1, in: -500 })
