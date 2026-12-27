@@ -61,3 +61,23 @@ export function save(s: Saved, patch: Partial<Saved>): void {
   raise(out, s)
   try { localStorage.setItem(KEY, JSON.stringify(out)) } catch { /* 保存できなくても遊べる */ }
 }
+
+/** 引っ越す前の住所。ここから来たときだけ、記録を受け取る */
+const OLD = 'https://toron-91g.pages.dev'
+/**
+ * 引っ越す前の住所から運ばれてきた記録を合わせる。記録は高いほうを残し、設定はここにまだ何もないときだけ使う。
+ * hash は住所の # から後ろ、from は直前に開いていたページ。運ばれてきた形なら true を返し、呼んだ側が住所から消す
+ */
+export function adopt(hash: string, from: string): boolean {
+  if (!hash.startsWith('#carry=')) return false
+  try {
+    // よそのページが細工したリンクで、記録を書き換えられないようにする
+    if (new URL(from).origin !== OLD) return true
+    const text = decodeURIComponent(hash.slice(7)), raw: unknown = JSON.parse(text)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return true
+    const old = parse(text), now = stored()
+    if (now) raise(now, old)
+    localStorage.setItem(KEY, JSON.stringify(now ?? old))
+  } catch { /* 読めない中身や、保存できない端末では、引き継がずに始める */ }
+  return true
+}

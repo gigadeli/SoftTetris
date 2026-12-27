@@ -101,3 +101,9 @@ npm run audio:slime            # スライムの録音から、着地・粘り�
 溶ける音の大きさは `AUDIO` の `melt`、「以前の音」で着地に足す粘りは `stick`（ふつう）と `stickLight`（そっと）で、この2つを0にすると足す前の着地音に戻ります。溶ける音は1波につき1回だけ鳴ります。先に予約した音は、鳴る前に一時停止すれば取り消して再開後に入れ直し、鳴り始めていれば短く消して鳴らし直しません。着地の音も、鳴る前なら取り消して入れ直し、鳴り始めていれば時計と一緒に止めて続きから鳴らすので、主音は一度だけ始まります。端末の割り込みなどで音の時計だけが止まり、遊びが進んだときは、その間に過ぎた着地と消去の音を捨て、時計が戻っても鳴らしません。アプリが再開を頼んだ直後だけは、起きた瞬間に鳴るよう `AUDIO` の `wakeWait`（0.2秒）まで待ちます。実録の出どころは、溶ける音が [素材台帳](./handoff/melt/SOURCES.md)、着地まわりが [こちら](./handoff/slime-mix/SOURCES.md)。
 
 `src/game` は規則、`src/physics` は柔体、`src/render` は光、`src/audio` は音、`src/app` は画面と操作。
+
+## 公開
+
+`npm run deploy` で組み立て、Cloudflare Workers の `softtetris` として配ります。設定は `wrangler.jsonc` です。
+
+元の住所（Cloudflare Pages の `toron`）には案内のページを残します。`node scripts/moved.mjs https://新しい住所/` で `dist-moved/` に作ります。開くと、端末の中の記録と設定を新しい住所へ運びます。受け取る側は `src/app/store.ts` の `adopt` です。記録は高いほうを残し、設定は新しい住所にまだ何もないときだけ使います。

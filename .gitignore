@@ -1,5 +1,7 @@
 node_modules
 dist
+dist-moved
+.wrangler
 *.log
 .bench
 /docs/

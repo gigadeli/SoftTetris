@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<!-- 受け取る側は、どこから来たかを見て記録を引き継ぐ。住所の元だけを知らせる -->
+<meta name="referrer" content="origin">
+<title>スライムテトリス</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #d9cbeb; }
+  body { display: grid; place-items: center; font: 700 18px/1.5 "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", system-ui, sans-serif; }
+  a { padding: 18px 32px; border-radius: 13px; background: #36c9c0; color: #2a1a44; text-decoration: none; }
+</style>
+</head>
+<body>
+<a id="go" href="%NEW%">新しい場所で遊ぶ</a>
+<script>
+  // 元の住所に残す案内。端末の中の記録と設定を、サーバーへは送られない # の後ろに付けて運ぶ
+  let kept = null
+  try { kept = localStorage.getItem('toron.v1') } catch { /* 読めない端末では、そのまま移る */ }
+  const to = '%NEW%' + location.search + (kept ? '#carry=' + encodeURIComponent(kept) : '')
+  document.getElementById('go').href = to
+  location.replace(to)
+</script>
+</body>
+</html>

@@ -1,6 +1,8 @@
 import { App } from './app/app'
+import { adopt } from './app/store'
 
 const q = new URLSearchParams(location.search)
+if (adopt(location.hash, document.referrer)) history.replaceState(null, '', location.pathname + location.search)
 // 3D表示の準備は数百ミリ秒かかる。題名とボタンを先に描いてから始める
 await new Promise(r => requestAnimationFrame(() => setTimeout(r)))
 try {

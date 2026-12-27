@@ -1,0 +1,10 @@
+// Cloudflare Workers へ出すための設定。npm run deploy が使う
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "softtetris",
+  "compatibility_date": "2026-12-01",
+  // 組み立てたページをそのまま配る。プログラムはまだ載せない
+  "assets": { "directory": "./dist" },
+  "workers_dev": true,
+  "preview_urls": false
+}
