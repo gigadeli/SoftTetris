@@ -38,6 +38,8 @@ export const loosened = (h: number, t: number): number => ease(MELT.climb * h, M
 const flared = (t: number): number => ease(MELT.hemAt[0], MELT.hemAt[1], t) * (1 - ease(MELT.hemAt[2], MELT.hemAt[3], t))
 /** ほどけた所が潰れる割合の上限。これより下げると、上下の順が入れ替わりかねない */
 const CRUSH = 0.93
+/** 格子の点ごとの下ごしらえを、一度に進める列の数 */
+const BATCH = 12
 const BINS = 48, COLS = 8, GRIP = 0.24
 
 // 回転体の分割
@@ -119,21 +121,31 @@ class Sheet {
       for (const c of cells) if (c[1] === y1) over.set(c[2] * WIDE + c[0], body)
     }
     const firm = (x: number, z: number) => y0 === 0 || under.has(z * WIDE + x)
-    this.drape(beds, firm, first)
     this.pick(plan, firm, over, first, eye, few)
     this.swirl = new Swirl(first)
-    this.grain(first, over)
-    this.mound(plan)
+    this.rest = this.build(beds, firm, over, plan, first)
 
     // 残液が載る面。液膜は、溶けきるまでにこの形へ寄る
     const free = Uint8Array.from({ length: CELLS }, (_, c) => (firm(colOf(c), rowOf(c)) ? 1 : 0))
     this.lay = () => new Bed(few.pool, y0 ? beds : null)
     this.field = new Field(few.pool)
     this.field.bound(free)
-    const who = new Int8Array(CELLS * (y1 - y0)).fill(-1)
+    const who = new Int16Array(CELLS * (y1 - y0)).fill(-1)
     plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] >= y0 && c[1] < y1) who[(c[1] - y0) * CELLS + c[2] * WIDE + c[0]] = i })
     this.start = { who, color: plan.gone.map(g => g.color), free, seed: first, grains: few.grains }
   }
+  /** 格子の点ごとに決まる値。点が多いので、何列かずつ小分けにして作れる */
+  private *build(beds: readonly (readonly V3[])[], firm: (x: number, z: number) => boolean, over: Map<number, number>, plan: Plan, seed: number): Generator<void> {
+    this.drape(beds, firm, seed)
+    yield
+    yield* this.grain(seed, over)
+    yield* this.mound(plan)
+  }
+  private readonly rest: Generator<void>
+  /** 一つ分だけ進める。まだ残っていれば true */
+  advance(): boolean { return !this.rest.next().done }
+  finish(): this { while (this.advance()); return this }
+
   /** 液の粒の動き。解放までは外から何も受けないので、先に全部計算しておける */
   get gather(): Gather { return this.brew(1) }
   /** 計算を割合 k まで進める。溶ける前の空いた時間に、小分けにして済ませるため */
@@ -270,17 +282,18 @@ class Sheet {
   }
 
   /** 場所ごとに決まっていて動かないむら */
-  private grain(seed: number, over: Map<number, number>): void {
+  private *grain(seed: number, over: Map<number, number>): Generator<void> {
     const { n, X, swirl } = this, W = WIDE, load = [...over.keys()].map(c => [colOf(c), rowOf(c)] as const)
     const p = (k: number) => (seed * 2.399 + k * 1.71) % 6.283, [p0, p1] = [p(0), p(1)]
     // 渦に沿った移動は粗い格子で追い、間を補う
     const m = 6 * WIDE + 1, D = [0, 1, 2, 3].map(() => new Float32Array(m * m)), o4 = [0, 0, 0, 0]
-    for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) { swirl.path((i * WIDE) / (m - 1), (j * WIDE) / (m - 1), o4); for (let k = 0; k < 4; k++) D[k]![j * m + i] = o4[k]! }
+    for (let j = 0; j < m; j++) { if (j % BATCH === BATCH - 1) yield; for (let i = 0; i < m; i++) { swirl.path((i * WIDE) / (m - 1), (j * WIDE) / (m - 1), o4); for (let k = 0; k < 4; k++) D[k]![j * m + i] = o4[k]! } }
     const read = (a: Float32Array, x: number, z: number): number => {
       const u = Math.min(m - 1.001, (x * (m - 1)) / W), v = Math.min(m - 1.001, (z * (m - 1)) / W), i = Math.floor(u), j = Math.floor(v), o = j * m + i
       return mix(mix(a[o]!, a[o + 1]!, u - i), mix(a[o + m]!, a[o + m + 1]!, u - i), v - j)
     }
-    for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
+    yield
+    for (let iz = 0; iz < n; iz++) { if (iz % BATCH === BATCH - 1) yield; for (let ix = 0; ix < n; ix++) {
       const o = this.at(ix, iz), x = X[ix]!, z = X[iz]!
       this.ux[o] = read(D[0]!, x, z); this.uz[o] = read(D[1]!, x, z); this.wx[o] = read(D[2]!, x, z); this.wz[o] = read(D[3]!, x, z)
       this.wall[o] = 1 - ease(0.05, 0.5, Math.min(x, z, WIDE - x, WIDE - z))
@@ -296,10 +309,10 @@ class Sheet {
       let pull = 0
       for (const s of this.strands) pull = Math.max(pull, Math.exp(-((x - s.x) ** 2 + (z - s.z) ** 2) / 0.24 ** 2))
       this.pull[o] = pull
-    }
+    } }
   }
 
-  private mound(plan: Plan): void {
+  private *mound(plan: Plan): Generator<void> {
     const { n, X } = this, id = new Map<number, number>()
     plan.gone.forEach((g, i) => { for (const c of g.cells) if (c[1] === this.y1 - 1) id.set(c[2] * WIDE + c[0], i) })
     // 隣り合うマスの色が違う辺を集め、そこからの近さで浅い谷にする
@@ -309,13 +322,13 @@ class Sheet {
       if (x < WIDE - 1 && id.get(z * WIDE + x + 1) !== a) lines.push({ x0: x + 1, z0: z, x1: x + 1, z1: z + 1 })
       if (z < WIDE - 1 && id.get(z * WIDE + WIDE + x) !== a) lines.push({ x0: x, z0: z + 1, x1: x + 1, z1: z + 1 })
     }
-    for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
+    for (let iz = 0; iz < n; iz++) { if (iz % BATCH === 0) yield; for (let ix = 0; ix < n; ix++) {
       const x = X[ix]!, z = X[iz]!
       let d2 = 9
       for (const q of lines) { const a = Math.max(q.x0 - x, x - q.x1, 0), b = Math.max(q.z0 - z, z - q.z1, 0); d2 = Math.min(d2, a * a + b * b) }
       const side = Math.min(x, z, WIDE - x, WIDE - z)
       this.vale[this.at(ix, iz)] = Math.min(1.2, Math.exp(-d2 / 0.34 ** 2) + 0.9 * Math.exp(-((side / 0.32) ** 2)))
-    }
+    } }
   }
 
   /** t は消去からの tick。液膜の底、上面、流れ、ぬれている範囲を求める */
@@ -447,7 +460,7 @@ class Swirl {
 
 type Start = {
   /** 高さごと・マスごとの断片の番号と、その色 */
-  who: Int8Array; color: readonly number[]
+  who: Int16Array; color: readonly number[]
   free: Uint8Array; seed: number; grains: number
   swirl: Swirl; strands: readonly Strand[]; drips: readonly Drip[]
 }
@@ -631,7 +644,7 @@ export class Draft {
   readonly sheets: Sheet[] = []
   private stills = new Map<number, Still>()
 
-  constructor(readonly plan: Plan, params: readonly number[], readonly fine: boolean, eye: readonly [number, number], few: Few) {
+  constructor(readonly plan: Plan, params: readonly number[], readonly fine: boolean, private readonly eye: readonly [number, number], few: Few) {
     this.key = draftKey(plan, params, fine)
     const ys = [...new Set(plan.gone.flatMap(g => g.cells.map(c => c[1])))].sort((a, b) => a - b)
     const seed = plan.gone.reduce((s, g) => s + g.color * 3 + g.cells.length, ys[0]! * 7)
@@ -648,6 +661,11 @@ export class Draft {
       this.sheets.push(s)
       i = j - 1
     }
+  }
+
+  /** 同じ盤面・同じ細かさから作ったものか。視点は止まる間際まで少しずつ動くので、1度ほどの差は同じ向きとみなす */
+  fits(plan: Plan, params: readonly number[], fine: boolean, eye: readonly [number, number]): boolean {
+    return this.key === draftKey(plan, params, fine) && Math.hypot(this.eye[0] - eye[0], this.eye[1] - eye[1]) < 0.02
   }
 
   still(i: number, surf: Surface, { R, pos, pivot }: Pose): Still {
@@ -711,6 +729,7 @@ export class Melt {
   constructor(readonly pour: Pour, params: readonly number[], fine: boolean, eye: readonly [number, number], few: Few, skin: (body: SoftBody, parent?: readonly V3[]) => Dress, ready?: Draft | null) {
     const plan = planOf(pour), draft = ready?.key === draftKey(plan, params, fine) ? ready : new Draft(plan, params, fine, eye, few)
     this.sheets = draft.sheets
+    for (const s of this.sheets) s.finish()
     pour.gone.forEach((g, i) => this.films.push(this.film(draft, i, g.body, skin(g.body, g.cells.length === g.parent.length ? undefined : g.parent))))
   }
 

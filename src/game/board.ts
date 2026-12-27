@@ -121,11 +121,12 @@ export class Board {
     return { layers, removed, fragments }
   }
 
-  /** 盤面を変えずに、次に消える内容だけを調べる(IDは仮のもの) */
-  peek(): ClearWave | null {
+  /** 盤面を変えずに、次に消える内容だけを調べる(IDは仮のもの)。more は、これから着く塊 */
+  peek(more?: Blob): ClearWave | null {
     const b = new Board()
     b.nextId = this.nextId
     for (const [id, x] of this.blobs) b.blobs.set(id, x)
+    if (more) b.blobs.set(more.id, more)
     return b.clear()
   }
 

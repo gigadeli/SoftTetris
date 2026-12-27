@@ -1,12 +1,13 @@
 import type { Game, GameEvent, Piece } from '../game/game'
 import { SHAPES } from '../game/shapes'
-import { cellKey, setWide, WIDE, type BlobId, type V3, type Wide } from '../game/types'
+import type { Blob } from '../game/board'
+import { cellKey, setWide, SIZE, WIDE, type BlobId, type V3, type Wide } from '../game/types'
 import { SoftBody, matToQuat } from '../physics/body'
 import { blended, Bonds, centre } from '../physics/bonds'
 import type { Spot } from '../audio/idle'
 import { World, type Contact } from '../physics/world'
 import type { Pour } from '../render/melt'
-import type { GuideCell, GuideMark, JellyRenderer } from '../render/renderer'
+import type { GuideCell, GuideMark, Job, JellyRenderer } from '../render/renderer'
 import { IDLE, MELT, PHYS, RULES } from '../tuning'
 
 const GHOST = 1_000_000   // 溶けていく断片の番号。盤面のIDとは重ならない
@@ -81,16 +82,21 @@ export class Stage {
     b.carry(p.at.p, p.at.q)
   }
 
-  private warm: (() => void)[] = []
+  private warm: Job[] = []
   /** 起動時に用意する形。場面を切り替えても捨てない */
-  private readonly shapes: (() => void)[] = []
+  private readonly shapes: Job[] = []
 
-  /** 着地した時点で次に溶ける形が分かるので、溶け始めるまでの間に少しずつ用意する */
-  private foresee(game: Game): void {
-    const wave = game.board.peek()
+  /**
+   * 次に溶ける形は、離した時点で決まる。落ちて溶け始めるまでの間に少しずつ用意する。
+   * coming は落ちている塊。向きがまだ直りきらないので、その塊の形だけは着地してから作る
+   */
+  private foresee(game: Game, coming?: Blob): void {
+    const wave = game.board.peek(coming)
+    // 前に頼んだ分の残りは、同じものを頼み直すので要らない
+    this.warm = []
     if (!wave) return
     const jobs = [...wave.removed.map(r => ({ parent: r.parent, cells: r.cells })), ...wave.fragments.filter(f => f.parent !== f.id).map(f => ({ parent: f.parent, cells: f.from }))]
-    for (const j of jobs) this.warm.push(() => {
+    for (const j of jobs) if (j.parent !== coming?.id) this.warm.push(() => {
       const p = this.world.bodies.get(j.parent)
       if (p && p.cells.length !== j.cells.length) this.view.prepare(localCells(p, j.cells), p.cells)
     })
@@ -98,15 +104,15 @@ export class Stage {
     const gone = wave.removed.map(r => ({ r, p: this.world.bodies.get(r.parent) }))
     if (gone.some(g => !g.p)) return
     const plan = { gone: gone.map(({ r, p }) => ({ cells: r.cells, color: p!.color })), left: wave.fragments.map(f => ({ cells: f.from })) }
-    this.warm.push(...(this.view.foresee(plan, gone.map(({ r, p }) => ({ body: { R: p!.R, pos: p!.aimPos, pivot: p!.pivot }, cells: localCells(p!, r.cells), parent: r.cells.length === p!.cells.length ? undefined : p!.cells }))) ?? []))
+    this.warm.push(...(this.view.foresee(plan, gone.map(({ r, p }) => r.parent === coming?.id ? null : { body: { R: p!.R, pos: p!.aimPos, pivot: p!.pivot }, cells: localCells(p!, r.cells), parent: r.cells.length === p!.cells.length ? undefined : p!.cells })) ?? []))
   }
   /** 描画フレームごとに1回呼ぶ。軽い仕事が続くときは、3 ms を超えるまでまとめて進める */
   prewarm(): void {
     const from = performance.now()
     do {
-      const job = this.warm.shift() ?? this.shapes.shift()
+      const list = this.warm.length ? this.warm : this.shapes, job = list.shift()
       if (!job) return
-      job()
+      if (job()) list.unshift(job)
     } while (performance.now() - from < 3)
   }
 
@@ -122,6 +128,7 @@ export class Stage {
         view.setFade(e.piece.id, 1, true)
         b.drop(e.pivotY + 0.5)
         this.held = null
+        if (game) this.foresee(game, { id: e.piece.id, color: e.piece.color, cells: [...e.plan.cells] })
         return
       }
       case 'clear': {
@@ -239,8 +246,11 @@ export function guideMarks(cells: readonly V3[], azimuth: number, top: boolean):
 export function occluders(game: Game, cells: readonly V3[], azimuth: number, elevation: number): Set<BlobId> {
   const d = [Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.cos(azimuth) * Math.cos(elevation)] as const
   const grid = game.board.grid(), out = new Set<BlobId>()
-  for (const c of cells) for (let s = 0.4; s < 7; s += 0.2) {
-    const id = grid.get(cellKey([Math.floor(c[0] + 0.5 + d[0] * s), Math.floor(c[1] + 0.5 + d[1] * s), Math.floor(c[2] + 0.5 + d[2] * s)]))
+  // 箱を出るまで進める。広い箱では、対角の端までが長い
+  for (const c of cells) for (let s = 0.4; ; s += 0.2) {
+    const at = [Math.floor(c[0] + 0.5 + d[0] * s), Math.floor(c[1] + 0.5 + d[1] * s), Math.floor(c[2] + 0.5 + d[2] * s)] as const
+    if (at.some((v, i) => v < 0 || v >= SIZE[i]!)) break
+    const id = grid.get(cellKey(at))
     if (id !== undefined) out.add(id)
   }
   return out

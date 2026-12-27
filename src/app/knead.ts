@@ -39,7 +39,7 @@ export class Knead {
   constructor(private app: App, readonly kind: KneadCase) {
     const s: Setup = KNEAD[kind], { stage } = app
     app.show('toy')
-    stage.widen(4)
+    stage.reset()
     app.audio.reset()
     app.bench = this
     for (const [cells, color] of s.blobs) { const b = this.game.board.add(cells.map(c => [...c] as V3), color); stage.place(b.id, b.cells, b.color) }

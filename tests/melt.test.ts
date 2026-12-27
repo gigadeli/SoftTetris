@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fallTicks } from '../src/game/game'
-import type { V3 } from '../src/game/types'
+import { setWide, type V3 } from '../src/game/types'
 import { buildSurface } from '../src/physics/shape'
 import { SHORE } from '../src/render/liquid'
 import { curve, density, Draft, drying, FILM_END, settling, type Few, type Melt, type MeltMesh, type Plan, type Pour } from '../src/render/melt'
@@ -196,6 +196,38 @@ describe('溶ける形', () => {
       expect(far).toBeLessThan(0.004)
     })
   }
+
+  it('離したときに頼んだ下ごしらえが、着いてからもそのまま使える', () => {
+    const asked: { phase: string; plan: Plan; bodies: unknown[]; at: number }[] = [], t = play('rear-corner'), s = t.s as unknown as { view: Record<string, unknown> }, { view } = s
+    const calls = t.calls.filter(n => n === 'foresee').length
+    s.view = new Proxy(view, { get: (o, n: string) => n === 'foresee' ? (plan: Plan, bodies: unknown[]) => { asked.push({ phase: t.g.phase, plan, bodies, at: t.g.tickCount }) } : o[n] })
+    expect(calls).toBe(0)
+    t.until(() => t.pours.length === 1)
+    expect(asked.map(q => q.phase)).toEqual(['fall', 'impact'])
+    const [early, late] = asked as [typeof asked[0], typeof asked[0]]
+    expect(late.at - early.at).toBeGreaterThan(8); expect(early.plan).toEqual(late.plan)
+    // 落ちている塊の形だけは、向きが直ってから作る
+    expect(early.bodies.filter(b => !b)).toHaveLength(1); expect(late.bodies.filter(b => !b)).toHaveLength(0)
+    const q = QUALITY.high, params = LOOK.faceParams[q.mesh], d = new Draft(early.plan, params, q.fineMelt, EYE, q), turn = (a: number) => [Math.sin(Math.PI / 6 + a), Math.cos(Math.PI / 6 + a)] as const
+    const e = new Draft(early.plan, params, q.fineMelt, turn(0), q)
+    expect([0, 0.001, 0.1].map(a => e.fits(late.plan, params, q.fineMelt, turn(a)))).toEqual([true, true, false])
+    expect(d.fits({ ...late.plan, left: late.plan.left.slice(1) }, params, q.fineMelt, EYE)).toBe(false)
+    // 途中まで進めた下ごしらえでも、残りはその場で済み、同じ形になる
+    for (let i = 0; i < 5; i++) expect(d.sheets[0]!.advance()).toBe(true)
+    d.sheets[0]!.brew(0.4)
+    const a = pour(t.pours[0]!, 'high', d), b = pour(t.pours[0]!, 'high'); expect(a.sheets).toBe(d.sheets); expect(d.sheets[0]!.advance()).toBe(false)
+    for (const k of [0, 9, 22, 28]) { a.update(k); b.update(k); for (const [i, f] of a.films.entries()) expect(f.mesh.pos).toEqual(b.films[i]!.mesh.pos) }
+  })
+
+  it('一度に溶ける断片が128を超えても、色は取り違えない', () => {
+    setWide(5)
+    try {
+      const cells = Array.from({ length: 150 }, (_, i) => [i % 5, Math.floor(i / 25), Math.floor((i % 25) / 5)] as V3), q = QUALITY.high
+      const plan: Plan = { gone: cells.map((c, i) => ({ cells: [c], color: i === 0 ? 5 : i < 128 ? 1 : 4 })), left: [] }
+      const g = new Draft(plan, LOOK.faceParams[q.mesh], q.fineMelt, EYE, q).sheets[0]!.gather, per = g.n / 25, seen = Array.from({ length: 25 }, (_, c) => new Set(g.col.slice(c * per, (c + 1) * per)))
+      expect(seen.map(s => s.has(4))).toEqual(seen.map((_, c) => c >= 3)); expect(seen.slice(1).some(s => s.has(5))).toBe(false)
+    } finally { setWide(4) }
+  })
 
   // 消える中段の真上に塊が残り、その真下が空いた列。糸の先には雫がぶら下がる
   const slab = (y: number, holes: readonly string[]): V3[] => Array.from({ length: 16 }, (_, i): V3 => [i % 4, y, i >> 2]).filter(c => !holes.includes(`${c[0]},${c[2]}`))

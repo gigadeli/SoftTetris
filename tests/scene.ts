@@ -38,7 +38,8 @@ export function board(of: string | Case | Laid, wet?: QualityName) {
   const view = new Proxy({}, { get: (_, n: string) => (a: unknown, b: unknown) => {
     calls.push(n)
     if (n === 'pour') { pours.push(a as Pour); if (wet) { melts.push(melted(a as Pour, wet)); residue.pour(melts.at(-1)!) } }
-    if (n === 'foresee') plans.push([a, b] as Foreseen)
+    // 離したときと着いたときの二度頼まれる。塊の形までそろった、後のほうを残す
+    if (n === 'foresee') { const same = JSON.stringify((plans.at(-1)?.[0] as Plan | undefined)?.gone) === JSON.stringify((a as Plan).gone); plans.splice(same ? plans.length - 1 : plans.length, 1, [a, b] as Foreseen) }
     if (!wet) return
     if (n === 'loosen') residue.release((a ?? []) as { from: V3[]; drop: number }[])
     if (n === 'ooze') residue.tick(a as Iterable<SoftBody>)

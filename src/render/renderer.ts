@@ -20,6 +20,10 @@ import { Weld } from './weld'
 const MAX_BLOBS = 256
 /** 塊ごとの値を並べる段数。中身は SHADE_FRAG の uBlobs にある */
 const ROWS = 5
+/** 空いた時間に進める仕事。まだ続きがあれば true を返し、もう一度呼ばれる */
+export type Job = () => boolean | void
+/** 液の粒の動きを先に計算するときの分け方。一つが長いと、残りの用意が溶け始めに間に合わない */
+const BREWS = 13
 /** 光の減衰に使う粗い体積。箱の外側へ1マスずつ余らせる */
 const VOL_RES = 3, VOL_Y = 33, volSide = (): number => (WIDE + 2) * VOL_RES
 
@@ -356,18 +360,20 @@ export class JellyRenderer {
     if (v) { v.aim = aim; if (now) v.fade = aim }
   }
 
-  /** 次に溶ける層のうち、盤面だけで決まる部分を先に作る仕事。1つずつ別のフレームで呼べる */
-  foresee(plan: Plan, bodies: readonly { body: Pose; cells: readonly V3[]; parent?: readonly V3[] }[]): (() => void)[] {
-    const q = this.quality
+  /** 次に溶ける層のうち、盤面だけで決まる部分を先に作る仕事。1つずつ別のフレームで呼べる。形がまだ決まらない塊は null */
+  foresee(plan: Plan, bodies: readonly ({ body: Pose; cells: readonly V3[]; parent?: readonly V3[] } | null)[]): Job[] {
+    const q = this.quality, params = LOOK.faceParams[q.mesh]
     return [
-      () => { this.draft = new Draft(plan, LOOK.faceParams[q.mesh], q.fineMelt, this.eye(), q) },
+      // 落ちている間に作ったものが、着いたときにもそのまま使えれば作り直さない
+      () => { if (!this.draft?.fits(plan, params, q.fineMelt, this.eye())) this.draft = new Draft(plan, params, q.fineMelt, this.eye(), q) },
+      () => this.draft?.sheets.some(s => s.advance()),
       () => { for (const s of this.draft?.sheets ?? []) s.bed },
-      ...[0.3, 0.5, 0.75, 1].map(k => () => { for (const s of this.draft?.sheets ?? []) s.brew(k) }),
-      ...bodies.map(({ body, cells, parent }, i) => () => { this.draft?.still(i, surfaceFor(cells, parent, q.mesh).surf, body) }),
+      ...Array.from({ length: BREWS + 1 }, (_, k) => () => { for (const s of this.draft?.sheets ?? []) s.brew(k / BREWS) }),
+      ...bodies.flatMap((b, i) => (b ? [() => { this.draft?.still(i, surfaceFor(b.cells, b.parent, q.mesh).surf, b.body) }] : [])),
     ]
   }
   /** 開始画面のうちに一度だけ空で溶かし、最初の消去で計算が引っかからないようにする */
-  rehearse(): (() => void)[] {
+  rehearse(): Job[] {
     const side = Array.from({ length: WIDE }, (_, i) => i), row = side.map((x): V3 => [x, 0, 0]), q = this.quality
     const gone = side.map(z => {
       const cells = row.map(c => [c[0], 1, z] as V3), body = new SoftBody(-1, row, z)
@@ -376,13 +382,18 @@ export class JellyRenderer {
     })
     const left = side.map(z => ({ body: gone[0]!.body, cells: [[z, z % 2 ? 2 : 0, z]] as V3[] }))
     const plan: Plan = { gone: gone.map(g => ({ cells: g.cells, color: g.body.color })), left }, { surf, key } = surfaceFor(row, undefined, q.mesh)
+    const r = new Residue(q)
     let d: Draft, m: Melt
     return [
       () => { d = new Draft(plan, LOOK.faceParams[q.mesh], q.fineMelt, this.eye(), q) },
       ...gone.map(({ body }, i) => () => { d.still(i, surf, body) }),
+      () => d.sheets.some(s => s.advance()),
       () => { m = new Melt({ gone, left, steps: 0 }, LOOK.faceParams[q.mesh], q.fineMelt, this.eye(), q, b => ({ surf, skin: new Skin(b, surf, key) }), d) },
       () => { for (const s of d.sheets) s.gather },
       ...[2, 9, 16, 20, 23, 25, 28].map(t => () => { m.update(t) }),
+      // 膜から残液へ替わり、広がり始めるところまで
+      () => { r.pour(m) },
+      () => { r.tick([]); if (r.age % 6 === 0) r.shape(1); return r.age < 60 },
     ]
   }
   private eye(): readonly [number, number] { return [Math.sin(this.rig.azimuth), Math.cos(this.rig.azimuth)] }

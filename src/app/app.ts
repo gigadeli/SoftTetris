@@ -97,7 +97,6 @@ export class App {
     this.applyQuality(this.saved.quality === 'auto' ? (coarse ? 'medium' : 'high') : this.saved.quality)
     this.view.wall = this.saved.wallOpacity / 100
     this.view.rig.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    // 検証場の固定例は、どれも標準の広さで作ってある
     if (!lab) this.stage.widen(this.saved.wide)
     this.bind()
     this.show('start')
@@ -139,7 +138,11 @@ export class App {
     rig.turn = 0; rig.top = false
     this.pressTop()
     if (s === 'game') { rig.base = CAMERA.azimuth; rig.frameTop = 7.3; rig.frameHalf = WIDE / 2 + 0.3; rig.frameLow = -0.45; rig.frameX = rig.frameZ = WIDE / 2 }
-    else { this.toy.setup(s === 'start' ? 'normal' : this.toy.kind); this.frameToy(); this.tint(0) }
+    else {
+      // 検証場の固定例は、どれも4×4の箱で作ってある。最初の画面で選んだ広さは、保存にだけ残る
+      if (s === 'toy') this.stage.widen(4)
+      this.toy.setup(s === 'start' ? 'normal' : this.toy.kind); this.frameToy(); this.tint(0)
+    }
     for (const r of this.widths) r.checked = +r.value === WIDE
     $('dock').classList.remove('done')
     this.onToy?.()

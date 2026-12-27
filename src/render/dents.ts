@@ -5,7 +5,7 @@ import { LOOK } from '../tuning'
 import { WIDE_GLSL } from './liquid'
 
 /** 一度に描く沈みの数。面が広いほど触れる所も増えるので、広さに合わせる */
-const limit = (cells: number): number => Math.round((24 * cells) / 16)
+export const limit = (cells: number): number => Math.round((24 * cells) / 16)
 export const MAX_DENTS = limit(Math.max(...WIDES) ** 2)
 /** 沈みが上へ届く高さ、上へ1マスごとに横へ広がる割合(載った側は曲がらず全体で沈む)、下へ届く深さ、横へ張り出す厚み、その上を絞って体積を保つ割合、台座の上で消える高さ、壁の手前で張り出しをやめる幅(マス) */
 const UP = 6, SPREAD = 0.9, DOWN = 0.9, LIP = 0.62, WAIST = 0.95, FLOOR = 0.8, WALL = 0.35

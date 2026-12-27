@@ -38,7 +38,9 @@ class Level {
   readonly sunk = new Float32Array(CELLS)
   /** 支えの上面の、静止した位置からのずれ [xyz × 4×4 × マス] */
   readonly lift = new Float32Array(CELLS * SPAN * SPAN * 3)
+  /** 液が載る面の形。重いので、液が載ってから beds をもとに作る */
   bed: Bed | null = null
+  beds: readonly (readonly V3[])[] | null = null
   bedKey = ''
   maskKey = ''
   live = 0
@@ -100,7 +102,7 @@ export class Residue {
     this.res = q.pool; this.maxDrops = q.drips * 2
     if (!other) return
     // 細かさの違う地図を混ぜて読まないよう、支えの形もその場で作り直す。止まっている間に替えても、次の描画から正しい
-    for (const l of this.levels) { l.mesh = null; l.bed = null; l.bedKey = l.maskKey = '' }
+    for (const l of this.levels) { l.mesh = null; l.bed = l.beds = null; l.bedKey = l.maskKey = '' }
     this.layout = ''
     if (this.busy) this.survey()
   }
@@ -245,7 +247,7 @@ export class Residue {
     }
     for (const [y, l] of this.levels.entries()) {
       const key = y ? [...beds[y]!.values()].map(b => b.join(';')).join('|') : 'floor'
-      if (key !== l.bedKey || !l.bed) { l.bedKey = key; l.bed = new Bed(this.res, y ? [...beds[y]!.values()] : null) }
+      if (key !== l.bedKey) { l.bedKey = key; l.bed = null; l.beds = y ? [...beds[y]!.values()] : null }
       // 塞がれた所から、空いた所へ出る道。支えのある所を先に選ぶ
       const { exit, firm } = l.ground, d = new Int8Array(CELLS).fill(99), list: number[] = []
       exit.fill(-1)
@@ -431,7 +433,7 @@ export class Residue {
     const u = this.half ? alpha * 0.5 : 0.5 + alpha * 0.5, out: number[] = []
     for (const [y, l] of this.levels.entries()) {
       if (!l.live) { if (l.mesh) l.mesh.count = 0; continue }
-      const m = (l.mesh ??= new PoolMesh(this.res)), bed = (l.bed ??= new Bed(this.res, null))
+      const m = (l.mesh ??= new PoolMesh(this.res)), bed = (l.bed ??= new Bed(this.res, l.beds))
       if (m.bed !== bed) { m.bed = bed; this.cover(l) }
       this.bend(l, u, y)
       this.surface(l, y, u)

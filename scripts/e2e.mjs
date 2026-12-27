@@ -481,6 +481,13 @@ async function wide() {
   const flip = async n => { for (let i = 0; i < n; i++) for (const v of ['5', '4']) { await p.click(`#wide label:has([value="${v}"])`); await p.waitForTimeout(60) } await p.waitForTimeout(300); return p.evaluate(() => { const m = window.toron.view.gl.info.memory; return [m.textures, m.geometries] }) }
   const m0 = await flip(2), m1 = await flip(8); ok('選び替えを繰り返しても、描画の素材が増えない', m1[0] <= m0[0] && m1[1] <= m0[1], JSON.stringify([m0, m1]))
   await p.context().close()
+  // 検証場の固定例は、最初の画面で5×5を選んだあとでも4×4の箱で始まる
+  const l = await open({ viewport: { width: 1440, height: 900 } }, '?lab'); await l.evaluate(() => window.toron.show('start')); await l.click('#wide label:has([value="5"])'); await l.waitForTimeout(300)
+  const seen = [await state(l)], gap = () => l.evaluate(() => { let hi = 0; for (const b of window.toron.stage.world.bodies.values()) for (const c of b.restCells()) hi = Math.max(hi, c[0]); return window.toron.view.common.uWide.value - 1 - hi })
+  await l.click('#ltoy'); seen.push(await state(l)); await l.evaluate(() => { window.toron.toy.setup('corner') }); const wall = await gap()
+  await l.selectOption('#lknead', 'pair'); await l.waitForTimeout(200); seen.push(await state(l)); await l.click('#ltoy'); await l.waitForTimeout(200); seen.push(await state(l))
+  ok('検証場は4×4で始まり、角へ寄せたゼリーは壁に付く', seen.map(q => `${q.選択}${q.描画}`).join() === '55,44,44,44' && wall === 0 && (await stored(l)).wide === 5, JSON.stringify([seen.map(q => [q.選択, q.描画]), wall]))
+  await l.goto('http://localhost:5178/'); await ready(l); ok('検証場から戻っても、選んだ5×5は残る', all(await state(l), 5)); await l.context().close()
   // 画質を変えても、広い箱のまま作り直す
   const q = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }); await q.tap('#wide label:has([value="5"])'); await q.tap('#play'); await hold(q)
   for (const name of ['low', 'high']) {
