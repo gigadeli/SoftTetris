@@ -1,8 +1,8 @@
 const svg = (d: string): string => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`
 export const ICONS = {
-  spin: svg('<path d="M4 12.500c0-2 3.600-3.500 8-3.500s8 1.500 8 3.500-3.600 3.500-8 3.500"/><path d="M14.500 13 12 16l2.500 3"/><path d="M12 3v3"/>'),
-  tilt: svg('<path d="M7 5c5 .5 9 4.500 9.500 11"/><path d="M13 13.500 16.500 17l3.500-3.500"/><rect x="4" y="11" width="7" height="8" rx="2"/>'),
-  roll: svg('<path d="M19 12a7 7 0 1 1-2.300-5.200"/><path d="M17.500 3v4.200h-4.200"/>'),
+  spin: svg('<rect x="8" y="4" width="8" height="8" rx="2" fill="currentColor" stroke="none"/><path d="M2.500 12c1.500 7.500 15.500 8.200 18.500 1.500"/><path d="M22 17.800 21.200 13.200l-4.400 1.300"/>'),
+  tilt: svg('<rect x="12" y="8" width="8" height="8" rx="2" fill="currentColor" stroke="none"/><path d="M12 2.500C4.500 4 3.800 18 10.500 21"/><path d="M6.200 22 10.800 21.200 9.500 16.800"/>'),
+  roll: svg('<rect x="8" y="8" width="8" height="8" rx="2" fill="currentColor" stroke="none"/><path d="M21.500 12a9.500 9.500 0 1 1-3-6.900"/><path d="M19 .8v4.600h-4.600"/>'),
   left: svg('<path d="M14.500 5 8 12l6.500 7"/>'),
   right: svg('<path d="M9.500 5 16 12l-6.500 7"/>'),
   top: svg('<rect x="5" y="5" width="14" height="14" rx="3.500"/><path d="M12 5v14M5 12h14"/>'),

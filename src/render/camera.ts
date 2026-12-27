@@ -20,6 +20,8 @@ export class CameraRig {
   base: number = CAMERA.azimuth
   pad = { top: 0, bottom: 0, left: 0, right: 0 }
   dist = 26
+  /** いま実際に空けている余白。pad へ寄っていく */
+  private room = { top: 0, bottom: 0, left: 0, right: 0 }
   reduced = false
   private az = CAMERA.azimuth * RAD
   private el = CAMERA.elevation * RAD
@@ -44,7 +46,7 @@ export class CameraRig {
 
   snap(): void {
     this.az = this.aimAzimuth - (this.top ? this.base * RAD : 0); this.el = (this.top ? CAMERA.topElevation : CAMERA.elevation) * RAD
-    this.azV = this.elV = 0; this.curTop = this.frameTop
+    this.azV = this.elV = 0; this.curTop = this.frameTop; Object.assign(this.room, this.pad)
   }
 
   update(dt: number, w: number, h: number): void {
@@ -58,7 +60,9 @@ export class CameraRig {
       this.elV += (k * k * (wantEl - this.el) - 2 * k * this.elV) * s; this.el += this.elV * s
     }
     this.curTop += (this.frameTop - this.curTop) * (1 - Math.exp(-dt * 2.5))
-    const uw = Math.max(80, w - this.pad.left - this.pad.right), uh = Math.max(80, h - this.pad.top - this.pad.bottom)
+    const pad = this.room, near = this.reduced ? 1 : 1 - Math.exp(-dt * 10)
+    for (const k of ['top', 'bottom', 'left', 'right'] as const) { const gap = this.pad[k] - pad[k]; pad[k] = Math.abs(gap) < 0.5 ? this.pad[k] : pad[k] + gap * near }
+    const uw = Math.max(80, w - pad.left - pad.right), uh = Math.max(80, h - pad.top - pad.bottom)
     const cam = this.cam
     cam.aspect = w / h
     const ty = Math.tan((CAMERA.fov * RAD) / 2)
@@ -83,8 +87,8 @@ export class CameraRig {
     cam.up.set(-sa * se, ce, -ca * se)
     cam.lookAt(this.target)
     cam.updateProjectionMatrix()
-    cam.projectionMatrix.elements[8]! -= (this.pad.left - this.pad.right) / w
-    cam.projectionMatrix.elements[9]! -= (this.pad.bottom - this.pad.top) / h
+    cam.projectionMatrix.elements[8]! -= (pad.left - pad.right) / w
+    cam.projectionMatrix.elements[9]! -= (pad.bottom - pad.top) / h
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert()
     cam.updateMatrixWorld(true)
   }

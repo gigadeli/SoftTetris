@@ -16,13 +16,9 @@ type Screen = 'start' | 'game' | 'toy'
 /** ボタンの地色。どれも濃い文字が読める明るさにそろえる */
 const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80']
 
-const HIGH = '高すぎて、ここには置けません', FAR = 'この向きでは、そこに届きません'
+const HIGH = '高すぎて置けません', FAR = 'この向きでは届きません'
 // 初めての案内。いま使っている手に合わせる
-const HINTS = { mouse: 'クリックで移動・ダブルクリックで落とす', touch: 'タップで移動・ダブルタップで落とす' }
-const HOW = {
-  mouse: '箱の中をクリックかドラッグで動かし、同じ所をダブルクリックで落とします。\n箱の外をドラッグすると、見る向きが変わります。',
-  touch: '箱の中をタップかスワイプで動かし、同じ所をダブルタップで落とします。\n箱の外をスワイプすると、見る向きが変わります。',
-}
+const HINTS = { mouse: 'クリックで動かし、ダブルクリックで落とす', touch: 'タップで動かし、ダブルタップで落とす' }
 const digits = (n: number): string => n.toLocaleString('ja-JP')
 
 /**
@@ -45,8 +41,8 @@ function press(el: HTMLElement, act: () => void, mark: () => number = () => 0, f
   el.addEventListener('click', () => { if (performance.now() - done > 500) act() })
 }
 
-/** 加点の内訳。れんさと同時消しの両方なら、両方を書く */
-const gainText = (layers: number, chain: number): string => [...(chain > 1 ? [`${chain}れんさ`] : []), ...(layers > 1 || chain === 1 ? [layers > 1 ? `${layers}面同時` : '1面'] : [])].join('・')
+/** 加点に添える理由。1面だけ消したときは、点だけで伝わる */
+const gainText = (layers: number, chain: number): string => [...(chain > 1 ? [`${chain}れんさ`] : []), ...(layers > 1 ? [`${layers}面同時`] : [])].join(' ')
 
 export class App {
   readonly canvas = $<HTMLCanvasElement>('view')
@@ -78,7 +74,6 @@ export class App {
   private seenFrames = 0
   private sayTimer = 0
   private gainTimer = 0
-  private peekTimer = 0
   /** 局と一時停止の区切り。またいで押し続けた指を見分ける */
   private session = 0
   /** 記録に残す局か。検証場と、シードを決めて始めた局は残さない */
@@ -131,7 +126,7 @@ export class App {
     $('start').classList.toggle('open', s === 'start')
     $('paused').classList.remove('open'); $('over').classList.remove('open')
     this.bars()
-    $('hud').querySelector<HTMLElement>('.score')!.style.visibility = s === 'game' ? 'visible' : 'hidden'
+    $('hud').querySelector<HTMLElement>('.score')!.hidden = s !== 'game'
     this.view.guide = 0
     this.guideKey = ''
     this.bench = null
@@ -143,8 +138,7 @@ export class App {
     this.pressTop()
     if (s === 'game') { rig.base = CAMERA.azimuth; rig.frameTop = 7.3; rig.frameHalf = 2.3; rig.frameLow = -0.45; rig.frameX = rig.frameZ = 2 }
     else { this.toy.setup(s === 'start' ? 'normal' : this.toy.kind); this.frameToy(); this.tint(0) }
-    $('now').hidden = $('rule').hidden = $('how').hidden = s !== 'game'
-    this.unpeek()
+    $('dock').classList.remove('done')
     this.onToy?.()
     this.layout()
   }
@@ -189,7 +183,7 @@ export class App {
     this.game.autoDropSec = this.saved.auto
     this.show('game')
     if (!this.saved.guided) this.say(HINTS[this.hand], Infinity)
-    for (const id of ['score', 'cleared', 'chain']) { $(id).textContent = '0'; $(id).classList.remove('bump') }
+    $('score').textContent = '0'; $('score').classList.remove('bump')
     clearTimeout(this.gainTimer); $('gain').classList.remove('on')
   }
 
@@ -199,12 +193,13 @@ export class App {
     this.view.resize(w, h, devicePixelRatio || 1)
     const pad = this.view.rig.pad
     const bar = this.screen === 'game' ? $('dock') : this.toybar
-    // 横に持った電話は幅が狭くても、文字を左、箱を右に並べる
-    const wide = w > 760 || w > h * 1.2
+    // 横に持った電話は幅が狭くても、文字を左、箱を右に並べる。境目は style.css と同じ
+    const wide = !matchMedia('(max-width: 900px) and (max-aspect-ratio: 6/5)').matches, sheet = document.querySelector<HTMLElement>('.sheet.open')
     pad.left = pad.right = pad.top = 0; pad.bottom = 0
-    if (this.screen === 'start') {
+    if (sheet) {
+      // どの画面でも、言葉は箱の隣に置く。箱の上には重ねない
       if (wide) pad.left = w * 0.36
-      else pad.bottom = $('start').querySelector('h1')!.getBoundingClientRect().top > 0 ? h - $('start').querySelector('h1')!.getBoundingClientRect().top : 0
+      else { pad.bottom = Math.max(0, h - sheet.firstElementChild!.getBoundingClientRect().top); pad.top = this.screen === 'start' ? 0 : 68 }
     } else {
       pad.bottom = bar ? h - bar.getBoundingClientRect().top + 4 : 0
       pad.top = wide ? 6 : 68
@@ -229,12 +224,9 @@ export class App {
     if (this.over || this.paused === on) return
     this.paused = on
     this.session++
-    this.unpeek()
-    this.grip.cancel()
     $('paused').classList.toggle('open', on)
+    this.layout()
     if (on) {
-      $('nscore').textContent = digits(this.game.score); this.showBest()
-      $('how').textContent = HOW[this.hand]
       this.audio.pause(); $('resume').focus({ preventScroll: true })
     } else this.audio.resume()
   }
@@ -260,7 +252,8 @@ export class App {
     $('restart').onclick = () => { this.audio.resume(); if (this.screen === 'toy') this.show('toy'); else this.startGame() }
     $('home').onclick = () => { this.audio.resume(); this.stage.reset(); this.show('start') }
     $('again').onclick = () => this.startGame()
-    $('look').onclick = () => { this.skipOver = true; $('over').classList.remove('open'); this.over = false; this.say('一時停止ボタンから、もういちど始められます', 3200) }
+    $('look').onclick = () => { this.skipOver = true; $('over').classList.remove('open'); $('dock').classList.add('done'); this.over = false; this.layout() }
+    $('replay').onclick = () => this.startGame()
     $('mute').onclick = () => { save(this.saved, { muted: !this.saved.muted }); this.audio.setMuted(this.saved.muted); this.muteIcon() }
     const vol = $<HTMLInputElement>('volume'), auto = $<HTMLSelectElement>('auto'), qual = $<HTMLSelectElement>('quality')
     vol.value = String(Math.round(this.saved.volume * 100)); auto.value = String(this.saved.auto); qual.value = this.saved.quality
@@ -299,7 +292,7 @@ export class App {
     if (s.muted !== was.muted) { this.audio.setMuted(s.muted); this.muteIcon() }
     if (s.quality !== was.quality) this.requality()
     this.game.autoDropSec = s.auto
-    this.showWall(); this.showBest()
+    this.showWall()
   }
 
   private useHand(h: 'mouse' | 'touch'): void {
@@ -308,26 +301,17 @@ export class App {
     this.hand = h
   }
 
-  /** 箱の壁の濃さ。動かしている間は設定をたたみ、後ろの箱で見比べられるようにする */
+  /** 箱の壁の濃さ。隣の箱を見ながら動かせる */
   private wallSlider(): void {
     const wall = $<HTMLInputElement>('wall')
-    let held = false
-    const peek = (ms: number): void => {
-      $('paused').classList.add('peek'); clearTimeout(this.peekTimer)
-      if (ms) this.peekTimer = window.setTimeout(() => this.unpeek(), ms)
-    }
     this.showWall()
-    wall.addEventListener('pointerdown', () => { held = true; peek(0) })
-    for (const t of ['pointerup', 'pointercancel', 'blur'] as const) wall.addEventListener(t, () => { if (held) { held = false; peek(700) } })
-    wall.oninput = () => { save(this.saved, { wallOpacity: +wall.value }); this.showWall(); peek(held ? 0 : 1400) }
+    wall.oninput = () => { save(this.saved, { wallOpacity: +wall.value }); this.showWall() }
   }
   private showWall(): void {
-    const wall = $<HTMLInputElement>('wall'), v = this.saved.wallOpacity, text = v === 0 ? '0　非表示' : v === 100 ? '100　標準' : String(v)
-    wall.value = String(v); wall.setAttribute('aria-valuetext', text.replace('　', ' ')); $('wallnow').textContent = text
+    const wall = $<HTMLInputElement>('wall'), v = this.saved.wallOpacity, text = v === 0 ? '0 非表示' : v === 100 ? '100 標準' : String(v)
+    wall.value = String(v); wall.setAttribute('aria-valuetext', text)
     this.view.wall = v / 100
   }
-  private showBest(): void { $('nbest').textContent = digits(Math.max(this.saved.bestScore, this.ranked ? this.game.score : 0)) }
-  private unpeek(): void { clearTimeout(this.peekTimer); $('paused').classList.remove('peek') }
 
   private away(): void {
     this.session++
@@ -491,7 +475,6 @@ export class App {
       else if (e.type === 'clear') {
         if (this.speed === 1) this.audio.dissolve(this.game.tickCount, e.wave.layers.length)
         this.scored(e.score, gainText(e.wave.layers.length, e.chain), e.gain)
-        this.bump('cleared', this.game.cleared); this.bump('chain', this.game.bestChain)
       } else if (e.type === 'over') this.finish()
     }
   }
@@ -499,8 +482,8 @@ export class App {
   private scored(score: number, why = '', gain = 0): void {
     this.bump('score', score)
     if (this.ranked && score > this.saved.bestScore) save(this.saved, { bestScore: score })
-    if (!why) return
-    const e = $('gain'), [a, b] = e.children as unknown as [HTMLElement, HTMLElement]
+    if (!gain) return
+    const e = $('gain'), [b, a] = e.children as unknown as [HTMLElement, HTMLElement]
     a.textContent = why; b.textContent = `+${digits(gain)}`
     e.classList.add('on')
     clearTimeout(this.gainTimer)
@@ -516,16 +499,13 @@ export class App {
   private finish(): void {
     const g = this.game, s = this.saved
     raise(s)   // 遊んでいる間に別のタブが残した記録とも比べる
-    const first = s.bestCleared === 0 && s.bestChain === 0
-    const best = g.cleared > s.bestCleared || g.bestChain > s.bestChain
-    $('rscore').textContent = digits(g.score); $('rbest').textContent = digits(Math.max(s.bestScore, this.ranked ? g.score : 0))
-    $('rcleared').textContent = digits(g.cleared); $('rchain').textContent = digits(g.bestChain)
-    $('topscore').textContent = !this.ranked || g.score <= this.bestBefore || g.score < s.bestScore ? '' : this.bestBefore ? `スコアの自己ベストを更新しました(これまで ${digits(this.bestBefore)})` : 'はじめての自己ベストです'
-    $('best').textContent = this.ranked && best && !first ? '消した面かれんさも、これまででいちばんです' : s.bestCleared ? `面とれんさの最高は ${s.bestCleared}面、${s.bestChain}れんさ` : ''
+    const best = Math.max(s.bestScore, this.ranked ? g.score : 0), fresh = this.ranked && g.score > this.bestBefore && g.score >= s.bestScore
+    $('rscore').textContent = digits(g.score); $('rbest').textContent = fresh ? '自己ベスト更新' : best ? `自己ベスト ${digits(best)}` : ''
+    $('rtotal').textContent = g.cleared ? `${digits(g.cleared)}面　${digits(g.bestChain)}れんさ` : ''
     if (this.ranked) save(s, { bestCleared: g.cleared, bestChain: g.bestChain })
     window.setTimeout(() => {
       if (this.game !== g || this.screen !== 'game' || this.skipOver) return
-      this.over = true; $('over').classList.add('open'); $('again').focus({ preventScroll: true })
+      this.over = true; $('over').classList.add('open'); this.layout(); $('again').focus({ preventScroll: true })
     }, 900)
   }
 

@@ -13,7 +13,7 @@ try {
   if (import.meta.env.DEV || q.has('lab')) (window as unknown as { toron: App }).toron = app
 } catch (e) {
   console.error(e)
-  const p = document.querySelector('#start p')
-  if (p) p.textContent = 'この端末では3D表示を開始できませんでした。WebGL 2に対応したブラウザで開いてください。'
-  document.querySelectorAll('#start button, #start small').forEach(b => b.remove())
+  const p = document.createElement('p')
+  p.textContent = 'この端末では3D表示を開始できませんでした。WebGL 2に対応したブラウザで開いてください。'
+  document.querySelector('#play')?.replaceWith(p)
 }
