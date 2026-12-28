@@ -59,15 +59,15 @@ describe('得点', () => {
 describe('保存', () => {
   it('以前の保存は、記録と設定を保ったまま0点と壁100から始まる', () => {
     const s = parse('{"volume":0.3,"muted":true,"quality":"low","auto":7,"bestCleared":12,"bestChain":3,"hinted":true}')
-    expect(s).toEqual({ volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 0, bestCleared: 12, bestChain: 3, bestScore5: 0, bestCleared5: 0, bestChain5: 0, wide: 4, wallOpacity: 100, hinted: true, guided: false })
+    expect(s).toEqual({ volume: 0.3, bgmVolume: 0.25, muted: true, quality: 'low', auto: 7, bestScore: 0, bestCleared: 12, bestChain: 3, bestScore5: 0, bestCleared5: 0, bestChain5: 0, wide: 4, wallOpacity: 100, hinted: true, guided: false })
   })
   it.each([['0', 0], ['0.4', 0], ['37', 37], ['100', 100], ['250', 100], ['-5', 0], ['null', 100], ['"50"', 100], ['{}', 100]])('壁の濃さ %s は %i になる', (v, want) => {
     expect(parse(`{"wallOpacity":${v}}`).wallOpacity).toBe(want)
   })
   it.each([['1230', 1230], ['-4', 0], ['null', 0], ['"9"', 0], ['12.7', 12]])('自己ベスト %s は %i になる', (v, want) => { expect(parse(`{"bestScore":${v}}`).bestScore).toBe(want) })
   it('壊れた項目だけを初期値へ戻し、ほかの設定と記録は保つ', () => {
-    const good = { volume: 0.3, muted: true, quality: 'low', auto: 7, bestScore: 1230, bestCleared: 12, bestChain: 3, bestScore5: 640, bestCleared5: 5, bestChain5: 2, wide: 5, wallOpacity: 0, hinted: true, guided: true }, base = parse(null)
-    for (const [k, bad] of [['quality', ['broken', 'toString', '', null, 3, {}]], ['volume', ['0.5', null, {}]], ['muted', ['no', null, 1]], ['auto', ['7', null, 5, -1]], ['bestScore', ['x', null]], ['bestCleared', ['x', null]], ['bestChain', ['x', []]], ['bestScore5', ['x', null]], ['wide', ['5', 3, 6, null]], ['wallOpacity', ['x', null]], ['hinted', [1]], ['guided', ['yes']]] as [keyof Saved, unknown[]][])
+    const good = { volume: 0.3, bgmVolume: 0, muted: true, quality: 'low', auto: 7, bestScore: 1230, bestCleared: 12, bestChain: 3, bestScore5: 640, bestCleared5: 5, bestChain5: 2, wide: 5, wallOpacity: 0, hinted: true, guided: true }, base = parse(null)
+    for (const [k, bad] of [['quality', ['broken', 'toString', '', null, 3, {}]], ['volume', ['0.5', null, {}]], ['bgmVolume', ['0.5', null, {}]], ['muted', ['no', null, 1]], ['auto', ['7', null, 5, -1]], ['bestScore', ['x', null]], ['bestCleared', ['x', null]], ['bestChain', ['x', []]], ['bestScore5', ['x', null]], ['wide', ['5', 3, 6, null]], ['wallOpacity', ['x', null]], ['hinted', [1]], ['guided', ['yes']]] as [keyof Saved, unknown[]][])
       for (const v of bad) expect(parse(JSON.stringify({ ...good, [k]: v })), `${k} ${JSON.stringify(v)}`).toEqual({ ...good, [k]: base[k] })
     expect(parse('{"volume":9}').volume).toBe(1); expect(parse('{"volume":-1}').volume).toBe(0)
   })

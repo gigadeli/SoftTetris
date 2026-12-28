@@ -1,3 +1,4 @@
+import type { Want } from '../audio/bgm'
 import { JellyAudio } from '../audio/engine'
 import { Game, type Duel, type GameEvent } from '../game/game'
 import { SHAPES } from '../game/shapes'
@@ -52,6 +53,8 @@ export interface Arena {
   readonly live?: boolean
   /** 始まりを待っていて、まだ進めないか */
   readonly waiting?: boolean
+  /** 勝ち負けが決まったか */
+  readonly ended?: boolean
   /** 新しい試合を始める。中で startGame を呼ぶ */
   start(): void
   shown(s: Screen): void
@@ -100,6 +103,8 @@ export class App {
   private gainTimer = 0
   /** 局と一時停止の区切り。またいで押し続けた指を見分ける */
   private session = 0
+  /** 何局目か。曲は局ごとに先頭から始める */
+  private round = 0
   /** 記録に残す局か。検証場と、シードを決めて始めた局は残さない */
   private ranked = false
   /** この局を始めたときの自己ベスト */
@@ -117,6 +122,7 @@ export class App {
     this.audio = new JellyAudio(p => this.hear(p))
     this.audio.volume = this.saved.volume
     this.audio.muted = this.saved.muted
+    this.audio.bgm.setVolume(this.saved.bgmVolume)
     const coarse = matchMedia('(pointer: coarse)').matches
     this.applyQuality(this.saved.quality === 'auto' ? (coarse ? 'medium' : 'high') : this.saved.quality)
     this.view.wall = this.saved.wallOpacity / 100
@@ -217,7 +223,7 @@ export class App {
     this.stage.reset()
     this.ranked = seed === undefined && !this.lab
     this.bestBefore = this.saved[bestKey('bestScore', WIDE)]
-    this.session++
+    this.session++; this.round++
     this.game = new Game(seed ?? (Math.random() * 2 ** 32) >>> 0, duel)
     this.game.autoDropSec = this.saved.auto
     this.show('game')
@@ -321,6 +327,9 @@ export class App {
     const vol = $<HTMLInputElement>('volume'), auto = $<HTMLSelectElement>('auto'), qual = $<HTMLSelectElement>('quality')
     vol.value = String(Math.round(this.saved.volume * 100)); auto.value = String(this.saved.auto); qual.value = this.saved.quality
     vol.oninput = () => { save(this.saved, { volume: +vol.value / 100 }); this.audio.setVolume(this.saved.volume) }
+    const bgm = $<HTMLInputElement>('bgm')
+    bgm.value = String(Math.round(this.saved.bgmVolume * 100))
+    bgm.oninput = () => { save(this.saved, { bgmVolume: +bgm.value / 100 }); this.audio.bgm.setVolume(this.saved.bgmVolume) }
     this.wallSlider()
     auto.onchange = () => { save(this.saved, { auto: +auto.value }); this.game.autoDropSec = this.saved.auto }
     qual.onchange = () => {
@@ -359,7 +368,9 @@ export class App {
     Object.assign(s, next); raise(s, was)
     if (ahead(s, next)) save(s, {})
     $<HTMLInputElement>('volume').value = String(Math.round(s.volume * 100)); $<HTMLSelectElement>('auto').value = String(s.auto); $<HTMLSelectElement>('quality').value = s.quality
+    $<HTMLInputElement>('bgm').value = String(Math.round(s.bgmVolume * 100))
     if (s.volume !== was.volume) this.audio.setVolume(s.volume)
+    if (s.bgmVolume !== was.bgmVolume) this.audio.bgm.setVolume(s.bgmVolume)
     if (s.muted !== was.muted) { this.audio.setMuted(s.muted); this.muteIcon() }
     if (s.quality !== was.quality) this.requality()
     this.game.autoDropSec = s.auto
@@ -589,6 +600,14 @@ export class App {
     }, 900)
   }
 
+  /** 曲をどうするか。要否はここだけで決める。残り0秒でも、最後の手が片づくまでは鳴らす */
+  private music(): Want | null {
+    const { game: g, arena: a, round } = this
+    if (this.lab || this.screen !== 'game') return null
+    const held = document.hidden || (this.paused && !a?.live) || this.speed !== 1
+    return { round, tune: g.duel ? 'duel' : 'solo', state: g.phase === 'over' || a?.ended ? 'end' : a?.waiting ? 'ready' : held ? 'hold' : 'play' }
+  }
+
   /** 120 Hzの1刻み。2回に1回、60 Hzのルールを進める */
   private advance(): void {
     if (this.screen === 'game') {
@@ -623,6 +642,7 @@ export class App {
       if (this.screen === 'game') meltAhead(this.audio, this.game, this.half, lead, this.frameSec)
     }
     if (this.screen === 'game') this.arena?.frame(running ? Math.min(raw, 0.25) : 0)
+    this.audio.bgm.follow(this.music())
     this.stage.prewarm()
     this.guides()
     this.preview()

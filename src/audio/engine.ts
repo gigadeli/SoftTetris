@@ -2,6 +2,7 @@ import type { BlobId } from '../game/types'
 import type { Contact, Landing } from '../physics/world'
 import type { BondEvent } from '../physics/bonds'
 import { AUDIO, IDLE, SLIME, type HitTake } from '../tuning'
+import { Bgm } from './bgm'
 import { Idle, type Spot } from './idle'
 export { AUDIO }
 import a from '../assets/audio/a.wav?url'
@@ -152,6 +153,9 @@ export class JellyAudio {
   private pours: AudioBuffer[] = []
   private sticks: AudioBuffer[] = []
   private master!: GainNode
+  /** 曲の出口。全体の音量とミュートだけを受け、効果音をまとめる回路も、master の一時的な開け閉めも通さない */
+  private tunes!: GainNode
+  readonly bgm = new Bgm(() => (this.ctx ? { ctx: this.ctx, node: this.tunes } : null))
   private bus!: GainNode
   private room!: GainNode
   private impulse!: AudioBuffer
@@ -277,6 +281,9 @@ export class JellyAudio {
   private wire(ctx: Ctx): void {
     this.master = ctx.createGain()
     this.master.gain.value = this.level()
+    this.tunes = ctx.createGain()
+    this.tunes.gain.value = this.level()
+    this.tunes.connect(ctx.destination)
     // 刺さる帯域を少し丸め、最後にピークだけを抑える
     const tame = ctx.createBiquadFilter()
     tame.type = 'highshelf'; tame.frequency.value = 6500; tame.gain.value = -2.5
@@ -343,8 +350,7 @@ export class JellyAudio {
   private level(): number { return this.muted || this.suspended ? 0 : this.volume ** 1.6 * AUDIO.master }
   private applyLevel(sec = 0.03): void {
     if (!this.ctx) return
-    this.master.gain.cancelScheduledValues(this.ctx.currentTime)
-    this.master.gain.setTargetAtTime(this.level(), this.ctx.currentTime, sec)
+    for (const { gain } of [this.master, this.tunes]) { gain.cancelScheduledValues(this.ctx.currentTime); gain.setTargetAtTime(this.level(), this.ctx.currentTime, sec) }
   }
   setVolume(v: number): void { this.volume = v; this.applyLevel() }
   setMuted(m: boolean): void { this.muted = m; this.applyLevel() }
@@ -384,6 +390,7 @@ export class JellyAudio {
   pause(): void {
     if (this.suspended) return
     this.suspended = true
+    this.bgm.rest()
     this.idle.clear(); this.still(0.02)
     if (this.stopped) this.cut(false)
     else {

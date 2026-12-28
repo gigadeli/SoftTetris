@@ -1369,6 +1369,149 @@ async function carry() {
   const p = await open(undefined, '#carry=%E3%81'); ok('読めないときは、引き継げなかったと知らせる', await p.evaluate(() => document.getElementById('say').classList.contains('on') && /引き継げませんでした/.test(document.getElementById('say').textContent))); await p.context().close()
 }
 
+/** いまの曲。大きさは、曲の出口で実際に測った約0.17秒分 */
+const song = p => p.evaluate(async () => {
+  const a = window.toron.audio
+  // つないだ直後の測定器は、まだ空
+  if (a.ctx && !window.ear) { window.ear = a.ctx.createAnalyser(); window.ear.fftSize = 8192; a.tunes.connect(window.ear); await new Promise(r => setTimeout(r, 200)) }
+  const s = a.bgm.state
+  const x = new Float32Array(8192); window.ear?.getFloatTimeDomainData(x)
+  return { 曲: s.tune, 鳴: s.playing, 位置: +s.pos.toFixed(2), 数: s.voices, 大きさ: a.ctx?.state === 'running' ? Math.sqrt(x.reduce((q, v) => q + v * v, 0) / x.length) : 0 }
+})
+const playsSong = (p, tune) => p.waitForFunction(t => { const s = window.toron.audio.bgm.state; return s.playing && s.tune === t }, tune, { timeout: 15000 })
+/** 画面が裏へ回った、戻ったと伝える */
+const hidden = (p, on) => p.evaluate(on => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => on }); document.dispatchEvent(new Event('visibilitychange')); if (!on) dispatchEvent(new Event('focus')) }, on)
+const silent = s => !s.鳴 && !s.数 && s.大きさ < 1e-5
+const songsAsked = p => { const l = []; p.on('request', r => { const m = /(jelly-cafe|prism-rally)/.exec(r.url()); if (m) l.push(m[1]) }); return l }
+
+/** ひとり用の曲。選び方、止める・続ける・やり直す・終える、音量 */
+async function bgm() {
+  const VIEW = { viewport: { width: 700, height: 560 } }, p = await open(VIEW), asked = songsAsked(p), wait = ms => p.waitForTimeout(ms), all = []
+  await p.mouse.click(690, 300); await sounds(p); await wait(400); ok('最初の画面では、曲を読み込みも鳴らしもしない', !asked.length && silent(await song(p)))
+  for (const wide of [4, 5]) {
+    await p.click(`#wide label:has([value="${wide}"])`); await p.click('#play'); await playsSong(p, 'solo'); const at = (await song(p)).位置; await wait(1200); const s = await song(p)
+    ok(`${wide}×${wide}: ひとり用は Jelly Café が先頭から鳴る`, asked.join() === 'jelly-cafe' && at < 0.6 && s.位置 > 1 && s.数 === 1 && s.大きさ > 1e-3, JSON.stringify([asked, at, s]))
+    await p.keyboard.press('Escape'); await wait(350); const h = await song(p); await wait(500); await p.keyboard.press('Escape'); await playsSong(p, 'solo'); const r = await song(p); await wait(300)
+    ok('  一時停止で止まり、つづけると同じ位置から', silent(h) && r.位置 >= h.位置 && r.位置 - h.位置 < 0.35 && (await song(p)).大きさ > 1e-3, JSON.stringify([h, r]))
+    await hidden(p, true); await wait(350); const g = await song(p); await hidden(p, false); await wait(400); const b = await song(p); await p.click('#resume'); await playsSong(p, 'solo'); const c = await song(p)
+    ok('  裏へ回すと止まり、戻しただけでは鳴らず、つづけると続きから', silent(g) && silent(b) && b.位置 === g.位置 && c.位置 - g.位置 < 0.35, JSON.stringify([g, b, c]))
+    await p.evaluate(async () => { for (let i = 0; i < 7; i++) { window.toron.setPaused(true); document.getElementById('restart').click(); await new Promise(r => setTimeout(r, i % 2 ? 60 : 5)) } }); await wait(500); const m = await song(p)
+    ok('  やり直しを連打しても、先頭から一つだけ', m.鳴 && m.数 === 1 && m.位置 < 0.9, JSON.stringify(m))
+    if (wide === 4) { await p.keyboard.press('Escape'); await p.click('#home') }
+  }
+  // 音量。BGMだけ0なら効果音は残り、ミュートは両方に効く
+  const gains = () => p.evaluate(() => { const a = window.toron.audio; return [a.master.gain.value, a.tunes.gain.value, a.stats.length].map(v => +v.toFixed(3)) }), slide = v => p.evaluate(v => { const e = document.getElementById('bgm'); e.value = v; e.dispatchEvent(new Event('input')) }, v)
+  ok('BGMの初期値は25', await p.evaluate(() => document.getElementById('bgm').value === '25'))
+  await slide(0); await wait(500); const off = await song(p), n0 = (await gains())[2]; await hold(p); await p.keyboard.press('Space'); await wait(900); const [sfx, , n1] = await gains()
+  ok('BGMを0にすると曲だけが止まり、着地の音は鳴る', silent(off) && sfx > 0.8 && n1 > n0, JSON.stringify([off, sfx, n0, n1]))
+  await slide(60); await playsSong(p, 'solo'); await wait(500); const up = await song(p); ok('上げるとその場で、続きから鳴る', up.大きさ > 1e-3 && up.位置 > off.位置 && up.位置 - off.位置 < 1.2, JSON.stringify([off, up]))
+  await p.click('#mute'); await wait(400); const [m1, m2] = await gains(), mute = await song(p); await p.click('#mute'); await wait(400); const [u1, u2] = await gains()
+  ok('ミュートは両方を消し、戻してもBGMの値は残る', m1 < 0.001 && m2 < 0.001 && mute.大きさ < 1e-4 && u1 > 0.8 && u2 > 0.8 && await p.evaluate(() => window.toron.saved.bgmVolume === 0.6 && document.getElementById('bgm').value === '60'), JSON.stringify([m1, m2, u1, u2]))
+  // 終わり。引いたあとは、結果でも盤面を眺めても鳴らない
+  await p.evaluate(() => { const g = window.toron.game; g.stuck = true; g.end() }); await wait(250); const fade = await song(p); await p.waitForSelector('#over.open'); await wait(300); all.push(await song(p)); await p.click('#look'); await wait(400); all.push(await song(p))
+  await p.click('#replay'); await playsSong(p, 'solo'); const again = await song(p)
+  ok('終わると引いて消え、眺めても鳴らず、もういちどで先頭から', !fade.鳴 && fade.数 === 1 && fade.大きさ > 1e-4 && all.every(silent) && again.位置 < 0.6, JSON.stringify([fade, ...all, again]))
+  await p.keyboard.press('Escape'); await p.click('#home'); await wait(500); ok('最初の画面へ戻ると鳴らない', silent(await song(p)))
+  await slide(0); await p.reload(); await p.waitForFunction(() => document.documentElement.dataset.ready); await sounds(p).catch(() => {}); asked.length = 0; await p.click('#play'); await hold(p); await wait(800)
+  ok('0は読み込み直しても残り、曲を読み込まない', !asked.length && silent(await song(p)) && await p.evaluate(() => document.getElementById('bgm').value === '0')); await p.context().close()
+}
+
+/** 自動対戦の曲と、鳴らさない検証場。自動対戦は止まる遊びなので、曲も一緒に止まる */
+async function bgmArena() {
+  const VIEW = { viewport: { width: 700, height: 560 } }, q = await open(VIEW, '?battle'), got = songsAsked(q)
+  for (const wide of [4, 5]) {
+    await q.click(`#wide label:has([value="${wide}"])`); await q.selectOption('#arena [name=rule]', wide === 4 ? 'junk' : 'score'); await q.click('#play'); await playsSong(q, 'duel'); await q.waitForTimeout(800); const s = await song(q)
+    await q.keyboard.press('Escape'); await q.waitForTimeout(350); const h = await song(q); await q.keyboard.press('Escape'); await playsSong(q, 'duel'); const r = await song(q)
+    ok(`自動対戦 ${wide}×${wide}: Prism Rally が鳴り、止めると曲も止まる`, got.join() === 'prism-rally' && s.大きさ > 1e-3 && s.数 === 1 && silent(h) && r.位置 - h.位置 < 0.35, JSON.stringify([got, s, h, r]))
+    await q.evaluate(() => { const t = window.toron; t.game.close(); t.arena.match.left = 0.01 }); await q.waitForSelector('#over.open', { timeout: 15000 }); await q.waitForTimeout(300); const e = await song(q); await q.click('#again'); await playsSong(q, 'duel'); const n = await song(q)
+    ok('  決着で消え、もういちどで先頭から', silent(e) && n.位置 < 0.6 && n.数 === 1, JSON.stringify([e, n])); await q.keyboard.press('Escape'); await q.click('#home'); await q.waitForTimeout(300)
+  }
+  await q.context().close()
+  const lab = await open(VIEW, '?lab'), none = songsAsked(lab); await lab.keyboard.press('Space'); await lab.waitForTimeout(1200); await lab.evaluate(() => window.toron.startGame(4)); await lab.waitForTimeout(600); ok('検証場では鳴らない', !none.length && silent(await song(lab))); await lab.context().close()
+}
+
+/** 曲が読めない・遅いときと、つなぎ目 */
+async function bgmEdges() {
+  const VIEW = { viewport: { width: 700, height: 560 } }
+  for (const [name, answer] of [['届かない', r => r.abort()], ['壊れている', r => r.fulfill({ status: 200, contentType: 'audio/mpeg', body: 'x'.repeat(2000) })]]) {
+    const c = await browser.newContext(VIEW), p = await c.newPage(); let n = 0; p.on('pageerror', e => ok('例外なし', false, e.message)); await p.route(/(jelly-cafe|prism-rally)[^/]*\.mp3$/, r => { n++; return answer(r) })
+    await p.goto('http://localhost:5178/'); await p.waitForFunction(() => document.documentElement.dataset.ready); await p.click('#play'); await sounds(p); await hold(p); await p.keyboard.press('Space'); await p.waitForTimeout(900); await hold(p)
+    const s = await p.evaluate(() => { const a = window.toron.audio; return { 音: a.stats.length, 失敗: a.failed, 点: window.toron.game.score, 知らせ: document.getElementById('say').textContent } })
+    ok(`曲のファイルが${name}: 音と遊びはそのまま、失敗も知らせない`, s.音 > 0 && !s.失敗 && s.点 >= 10 && !/読み込めません/.test(s.知らせ) && n === 1 && silent(await song(p)), JSON.stringify([s, n])); await c.close()
+  }
+  const d = await open(VIEW); await d.route(/jelly-cafe[^/]*\.mp3$/, async r => { await new Promise(q => setTimeout(q, 1500)); await r.continue() })
+  await d.click('#play'); await d.waitForTimeout(400); const t0 = await d.evaluate(() => window.toron.game.tickCount); await d.keyboard.press('Escape'); await d.click('#home'); await d.waitForTimeout(1900); const left = await song(d)
+  ok('読み込みを待たずに遊びが進み、その間に離れたら鳴らない', t0 > 5 && silent(left) && await d.evaluate(() => window.toron.audio.bgm.songs.size === 1), JSON.stringify([t0, left]))
+  await d.click('#play'); await playsSong(d, 'solo'); ok('次の局では、先頭から鳴る', (await song(d)).位置 < 0.6)
+
+  // 本番と同じファイルと繰り返し方で6周ぶんを書き出し、つなぎ目の空白・段差・ずれを見る
+  for (const [name, tune] of [['Jelly Café', 'solo'], ['Prism Rally', 'duel']]) {
+    const r = await d.evaluate(async tune => {
+      const b = window.toron.audio.bgm, { BGM } = await import(performance.getEntriesByType('resource').map(r => r.name).find(n => /\/src\/tuning\.ts/.test(n)))
+      b.want = { round: -1, tune, state: 'ready' }; b.missed = false; if (!b.songs.has(tune)) b.load(tune); while (!b.songs.has(tune)) await new Promise(r => setTimeout(r, 30))
+      const buf = b.songs.get(tune), sr = buf.sampleRate, L = BGM.loopSec * sr, first = Math.round((BGM.loopFrom + BGM.loopSec) * sr), ctx = new OfflineAudioContext(2, first + L * 5, sr), s = ctx.createBufferSource()
+      s.buffer = buf; s.loop = true; s.loopStart = BGM.loopFrom; s.loopEnd = BGM.loopFrom + BGM.loopSec; s.connect(ctx.destination); s.start()
+      const x = (await ctx.startRendering()).getChannelData(0), jump = i => Math.abs(x[i + 1] - 2 * x[i] + x[i - 1]), rms = (a, n) => { let q = 0; for (let i = a; i < a + n; i++) q += x[i] ** 2; return Math.sqrt(q / n) }, out = []
+      for (let k = 0; k < 5; k++) {
+        const at = first + k * L, near = Array.from({ length: 4000 }, (_, i) => jump(at - 2000 + i)).sort((a, b) => a - b), here = Math.max(...[-2, -1, 0, 1, 2].map(i => jump(at + i)))
+        let off = 0, all = 0; if (k) for (let i = -sr; i < sr; i += 3) { off += (x[at + i] - x[at + i - L]) ** 2; all += x[at + i] ** 2 }
+        out.push({ 段差: +(here / near[3990]).toFixed(2), 前: +rms(at - sr * 0.05, sr * 0.05).toFixed(4), 後: +rms(at, sr * 0.05).toFixed(4), 頭: Math.min(...Array.from({ length: 20 }, (_, i) => rms(at - BGM.loopFrom * sr + (i - 10) * sr * 0.02 | 0, sr * 0.02 | 0))), 周のずれ: +Math.sqrt(off / (all || 1)).toFixed(5) })
+      }
+      return { 長さ: buf.duration, out }
+    }, tune)
+    ok(`${name}: 6周つないでも、段差・空白・拍のずれがない`, r.長さ >= 24.95 && r.out.every(o => o.段差 < 1.5 && o.頭 > 0.003 && o.前 > 0.003 && o.後 > 0.003 && o.周のずれ < 0.001), JSON.stringify(r))
+  }
+  await d.context().close()
+}
+
+/** BGMの設定。以前の保存、別のタブ、画面ごとの並び */
+async function bgmSettings() {
+  const c = await browser.newContext({ viewport: { width: 900, height: 700 } }), [a, b] = [await c.newPage(), await c.newPage()]
+  await a.goto('http://localhost:5178/'); await a.evaluate(() => localStorage.setItem('toron.v1', '{"bestScore":1230,"volume":0.5,"guided":true}'))
+  for (const q of [a, b]) { await q.goto('http://localhost:5178/'); await q.waitForFunction(() => document.documentElement.dataset.ready) }
+  const old = await a.evaluate(() => { const s = window.toron.saved; return [s.bgmVolume, s.bestScore, s.volume, document.getElementById('bgm').value].join() })
+  await b.evaluate(() => { const e = document.getElementById('bgm'); e.value = 0; e.dispatchEvent(new Event('input')) }); await a.waitForTimeout(300); const now = await a.evaluate(() => { const s = window.toron.saved, w = JSON.parse(localStorage.getItem('toron.v1')); return [s.bgmVolume, document.getElementById('bgm').value, w.bestScore, w.volume].join() })
+  ok('以前の保存には初期値を補い、別のタブで替えた値が届き、記録は残る', old === '0.25,1230,0.5,25' && now === '0,0,1230,0.5', `${old} / ${now}`); await c.close()
+
+  for (const [w, h, touch] of [[1280, 800, 0], [320, 568, 1], [568, 320, 1], [390, 844, 1], [844, 390, 1]]) {
+    const p = await open({ viewport: { width: w, height: h }, ...(touch ? { isMobile: true, hasTouch: true } : {}) }); await (touch ? p.tap('#play') : p.click('#play')); await hold(p); await p.evaluate(() => window.toron.setPaused(true)); await p.waitForTimeout(300)
+    const bad = await p.evaluate(() => { const e = [...document.querySelectorAll('#resume, .settings label, #restart, #home')].map(e => [e.textContent.slice(0, 5), e.getBoundingClientRect()]), out = []; for (const [i, [a, r]] of e.entries()) { if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) out.push(`${a} 画面の外`); if (r.height < 43.9) out.push(`${a} 低い ${r.height}`); for (const [b, s] of e.slice(i + 1)) if (Math.min(r.right, s.right) - Math.max(r.left, s.left) > 1 && Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top) > 1) out.push(`${a}×${b}`) } return out })
+    const r = await p.locator('#bgm').boundingBox(), to = [r.x + r.width * 0.8, r.y + r.height / 2]; await (touch ? p.touchscreen.tap(...to) : p.mouse.click(...to)); const v = await p.evaluate(() => [window.toron.saved.bgmVolume, window.toron.audio.bgm.volume, window.toron.saved.volume])
+    ok(`${w}×${h}: 設定が重ならず収まり、${touch ? '指' : 'マウス'}でBGMだけを替えられる`, !bad.length && v[0] > 0.7 && v[0] < 0.95 && v[1] === v[0] && v[2] === 0.8, `${bad.join(' ')} ${v}`)
+    if (process.argv[2]) await p.screenshot({ path: `${process.argv[2]}bgm-${w}x${h}.png` }); await p.context().close()
+  }
+}
+
+/** 友だちとの対戦の曲。npm run room も動かしておく */
+async function bgmRooms() {
+  if ((await fetch('http://localhost:5178/room').catch(() => null))?.status !== 403) { ok('npm run room が動いている', false); return }
+  const VIEW = { viewport: { width: 700, height: 560 } }, [a, b] = [await open(VIEW), await open(VIEW)], asked = songsAsked(a), wait = ms => a.waitForTimeout(ms), both = f => Promise.all([f(a), f(b)])
+  const playing = (p, n) => p.waitForFunction(n => window.toron?.arena?.match === n && !window.toron.arena.over && window.toron.game.phase === 'hold', n, { timeout: 15000 }), over = p => p.waitForSelector('#over:visible', { timeout: 20000 })
+  const enter = async (wide, rule) => {
+    await a.click('#versus'); await a.click(`#lobby label:has([value="${wide}"])`); await a.click(`#lobby label:has([value="${rule}"])`); await a.click('#make'); await a.waitForSelector('#invite:visible'); await wait(250); const s = [await song(a)]
+    await b.goto(`http://localhost:5178/?room=${await a.evaluate(() => document.querySelector('.number').textContent)}`); await both(p => p.waitForSelector('#ready:visible', { timeout: 15000 })); await a.click('#ready'); await wait(250); s.push(await song(a)); await b.click('#ready'); return s
+  }
+  await a.click('#play'); await playsSong(a, 'solo'); await a.keyboard.press('Escape'); await a.click('#home'); await wait(300)
+  const quiet = await enter(4, 'junk'); await a.waitForSelector('#count:visible'); await wait(1500); const count = await song(a), ready = await a.evaluate(() => window.toron.audio.bgm.songs.has('duel')); await playing(a, 1); await playsSong(a, 'duel'); const s0 = await song(a)
+  ok('入口・待機室・数えている間は鳴らず、曲の用意だけ済ませる', quiet.every(silent) && silent(count) && ready, JSON.stringify([quiet, count])); ok('始まると Prism Rally が先頭から鳴る', s0.位置 < 0.6 && s0.数 === 1 && asked.join() === 'jelly-cafe,prism-rally', JSON.stringify([s0, asked]))
+  /** f の間も、頭に戻らず途切れずに進んだか */
+  const goes = async f => { const t = performance.now(), x = await song(a); await f(); const y = await song(a), d = y.位置 - x.位置 - (performance.now() - t) / 1000; return [y.鳴 && y.数 === 1 && y.大きさ > 1e-3 && Math.abs(d) < 0.35, +d.toFixed(2)] }
+  const cut = () => a.evaluate(() => { const l = window.toron.arena.link, o = l.open.bind(l); l.open = () => {}; l.ws.close(); window.join = () => { l.open = o; l.open() } })
+  const on = [await goes(async () => { await a.keyboard.press('Escape'); await a.evaluate(() => dispatchEvent(new Event('blur'))); await wait(600); await a.evaluate(() => dispatchEvent(new Event('focus'))); await a.keyboard.press('Escape') }), await goes(async () => { await cut(); await wait(600); await a.evaluate(() => window.join()); await wait(600) }), await goes(async () => { await a.evaluate(() => window.toron.arena.hear({ t: 'time', left: 100000 })); await wait(300) })]
+  ok('設定・別の窓・通信の切断と復帰・残り時間の補正では、途切れず頭にも戻らない', on.every(v => v[0]), JSON.stringify(on))
+  await a.keyboard.press('Escape'); await hidden(a, true); await wait(400); const h = await song(a); await hidden(a, false); await playsSong(a, 'duel'); await wait(400); const r = await song(a); ok('設定を開いたまま裏へ回すと止まり、戻ると続きから鳴る', silent(h) && r.位置 > h.位置 && r.位置 - h.位置 < 1 && r.大きさ > 1e-3 && await a.isVisible('#resume'), JSON.stringify([h, r])); await a.keyboard.press('Escape')
+  await hidden(a, true); await wait(400); await b.keyboard.press('Escape'); await b.click('#quit'); await a.waitForFunction(() => window.toron.arena.over); await wait(300); await hidden(a, false); await wait(500); const won = await song(a); await over(a); ok('裏へ回している間に決まったら、戻っても鳴らない', silent(won), JSON.stringify(won))
+  await a.click('#again'); await wait(400); const w = await song(a); await b.click('#again'); await playing(a, 2); await playsSong(a, 'duel'); const s2 = await song(a); ok('再戦を待つ間は鳴らず、始まると先頭から', silent(w) && s2.位置 < 0.6 && s2.数 === 1, JSON.stringify([w, s2]))
+  await wait(700); await a.keyboard.press('Escape'); await a.click('#quit'); await wait(350); const f = await both(song); ok('降参が決まると、どちらも引いて消える', f.every(s => !s.鳴), JSON.stringify(f)); await wait(900); ok('  引き終える', (await both(song)).every(silent))
+  await b.click('#exit'); await a.click('#exit'); await wait(300); ok('退室すると鳴らない', silent(await song(a)))
+  await enter(5, 'score'); await playing(a, 1); await both(p => playsSong(p, 'duel')); await wait(600)
+  // 自分だけ先に終わる。あいてが上回るまで待つ間、こちらは鳴らない
+  await a.keyboard.press('Space'); await a.waitForFunction(() => window.toron.game.score === 10 && window.toron.game.phase === 'hold'); await a.evaluate(() => { const g = window.toron.game; g.stuck = true; g.end() }); await wait(1300); const [me, you] = await both(song)
+  ok('スコアの対戦で先に終えると消え、続けているあいては鳴り続ける', silent(me) && you.鳴 && !(await a.isVisible('#over')), JSON.stringify([me, you])); await wait(700); ok('  待つ間も鳴り直さない', silent(await song(a)))
+  await b.keyboard.press('Escape'); await b.click('#quit'); await over(a); await a.click('#exit'); await wait(300); await a.click('#play'); await playsSong(a, 'solo'); const last = await song(a); await wait(600); ok('ひとり用へ戻ると Jelly Café が先頭から、一つだけ', last.位置 < 0.6 && (await song(a)).数 === 1 && asked.length === 2, JSON.stringify([last, asked]))
+  await a.context().close(); await b.context().close()
+}
+
 /** 友だちとの対戦。npm run room も動かしておく */
 async function rooms() {
   if ((await fetch('http://localhost:5178/room').catch(() => null))?.status !== 403) { ok('npm run room が動いている', false); return }
@@ -1421,9 +1564,9 @@ async function rooms() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, facing, next, rooms, comeback, carry, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, facing, next, rooms, comeback, carry, bgm, bgmArena, bgmEdges, bgmSettings, bgmRooms, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['facing', 'next', 'carry'], ['rooms'], ['comeback'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['facing', 'next', 'carry'], ['rooms'], ['comeback'], ['bgm', 'bgmArena'], ['bgmEdges', 'bgmSettings'], ['bgmRooms'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

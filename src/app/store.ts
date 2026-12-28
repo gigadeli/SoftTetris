@@ -1,5 +1,5 @@
 import { WIDES, type Wide } from '../game/types'
-import { QUALITY, type QualityName } from '../tuning'
+import { BGM, QUALITY, type QualityName } from '../tuning'
 
 const MARKS = ['bestScore', 'bestCleared', 'bestChain'] as const
 type Mark = (typeof MARKS)[number]
@@ -8,7 +8,10 @@ type BestKey = Mark | `${Mark}${Exclude<Wide, 4>}`
 export const bestKey = (m: Mark, wide: Wide): BestKey => (wide === 4 ? m : `${m}${wide}`)
 
 export type Saved = {
-  volume: number; muted: boolean; quality: 'auto' | QualityName; auto: number
+  volume: number
+  /** 曲だけの音量 0..1。0なら鳴らさない */
+  bgmVolume: number
+  muted: boolean; quality: 'auto' | QualityName; auto: number
   /** 選んである箱の広さ */
   wide: Wide
   /** 箱の壁の濃さ 0..100。0なら壁を描かない */
@@ -18,7 +21,7 @@ export type Saved = {
 } & Record<BestKey, number>
 export const KEY = 'toron.v1'
 const BESTS = WIDES.flatMap(w => MARKS.map(m => bestKey(m, w)))
-const DEFAULT: Saved = { volume: 0.8, muted: false, quality: 'auto', auto: 0, wide: 4, wallOpacity: 100, hinted: false, guided: false, ...(Object.fromEntries(BESTS.map(k => [k, 0])) as Record<BestKey, number>) }
+const DEFAULT: Saved = { volume: 0.8, bgmVolume: BGM.volume, muted: false, quality: 'auto', auto: 0, wide: 4, wallOpacity: 100, hinted: false, guided: false, ...(Object.fromEntries(BESTS.map(k => [k, 0])) as Record<BestKey, number>) }
 /** 自動で落とすまでの秒数。設定の選択肢と同じ */
 const AUTOS = [0, 7, 12]
 
@@ -27,8 +30,8 @@ export function parse(text: string | null): Saved {
   let raw: unknown = null
   try { raw = JSON.parse(text ?? '{}') } catch { /* 壊れた保存は、初めてと同じに扱う */ }
   const s: Saved = { ...DEFAULT, ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<Saved>) : {}) }
-  const number = (k: 'volume' | 'wallOpacity' | BestKey, hi: number, tidy: (v: number) => number = v => v): void => { s[k] = Number.isFinite(s[k]) ? Math.min(hi, Math.max(0, tidy(s[k]))) : DEFAULT[k] }
-  number('volume', 1); number('wallOpacity', 100, Math.round)
+  const number = (k: 'volume' | 'bgmVolume' | 'wallOpacity' | BestKey, hi: number, tidy: (v: number) => number = v => v): void => { s[k] = Number.isFinite(s[k]) ? Math.min(hi, Math.max(0, tidy(s[k]))) : DEFAULT[k] }
+  number('volume', 1); number('bgmVolume', 1); number('wallOpacity', 100, Math.round)
   for (const k of BESTS) number(k, Number.MAX_SAFE_INTEGER, Math.floor)
   for (const k of ['muted', 'hinted', 'guided'] as const) if (typeof s[k] !== 'boolean') s[k] = DEFAULT[k]
   if (s.quality !== 'auto' && !Object.keys(QUALITY).includes(s.quality)) s.quality = DEFAULT.quality

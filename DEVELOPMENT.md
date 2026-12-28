@@ -48,6 +48,8 @@ Chrome が要ります。1組だけなら、環境変数 `ONLY` に組の名前�
 - 鳴る前に一時停止した音は、取り消して再開後に入れ直します。
 - 鳴り始めた溶ける音は、短く消して鳴らし直しません。着地の音は、続きから鳴らします。
 - 音の時計だけが止まった間に過ぎた音は捨てます。
+- 曲は `src/audio/bgm.ts` が受け持ち、効果音をまとめる回路を通しません。鳴らすかどうかは `src/app/app.ts` の `music()` だけで決めます。
+- 曲のつなぎ目は、ファイルの作り方（`scripts/cut-bgm.mjs`）と `BGM.loopFrom` の組で合っています。片方だけを変えません。
 - 着地の音は、約0.2秒前に物理の先読みで決めます。描画の間隔で変えてはいけません。
 
 **箱の広さ**
@@ -72,6 +74,7 @@ Chrome が要ります。1組だけなら、環境変数 `ONLY` に組の名前�
 | `npm run gameplay` | 箱の壁、得点、残液、二度押し |
 | `npm run presence` | 下からほどける消去、置いていない間の音 |
 | `npm run listen` | 音を本番の経路で書き出す |
+| `npm run bgm` | 曲と効果音を重ねた、約50秒の試聴素材を録る |
 
 例：
 
@@ -80,7 +83,7 @@ npm run bench -- 30 1920 1080 1 high
 npm run listen -- out.wav 10 10
 ```
 
-録音からの切り出しは `npm run audio:cut` と `npm run audio:slime`（後者は ffmpeg が必要）。この2つに開発サーバーは要りません。出どころは [溶ける音](./handoff/melt/SOURCES.md) と [着地まわり](./handoff/slime-mix/SOURCES.md) にあります。
+録音からの切り出しは `npm run audio:cut` と `npm run audio:slime`（後者は ffmpeg が必要）。配信用の曲は `npm run audio:bgm` で、`review/bgm-demos/` の原音から作ります（ffmpeg が必要）。どれも開発サーバーは要りません。出どころは [溶ける音](./handoff/melt/SOURCES.md) と [着地まわり](./handoff/slime-mix/SOURCES.md) にあります。
 
 ## 公開
 

@@ -51,6 +51,8 @@ class Practice implements Arena {
     app.layout(); this.draw(); this.frame(0)
   }
 
+  get ended(): boolean { return !!this.match?.result }
+
   shown(s: string): void { document.body.classList.toggle('duel', s === 'game'); document.body.classList.add('arena'); if (s !== 'game') this.match = null }
 
   heard(e: GameEvent): void { this.match?.heard('mine', e) }

@@ -231,6 +231,8 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
   /** 描画を待たずに締める。期限のあとに押した手は受け付けない */
   close(): void { if (!this.over && performance.now() >= this.endAt) this.app.game.close() }
 
+  get ended(): boolean { return this.over }
+
   shown(s: string): void { document.body.classList.toggle('duel', s === 'game') }
 
   heard(e: GameEvent): void {

@@ -169,5 +169,13 @@ body:has(#paused.open) :is(.tools, #dock, #toybar, #say, #next), body:has(#over.
   body:has(#paused.open) #hud { visibility: hidden; }
   #rbest, #rtotal { font-size: 16px; }
 }
+/* 低い画面でも、設定を一度に見せる。縦では箱の見える分も残す */
+@media (max-height: 620px) and (max-width: 900px) and (max-aspect-ratio: 6/5) {
+  #paused { padding-block: 12px max(12px, env(safe-area-inset-bottom)); }
+  .settings { margin: 6px 0 2px; } .settings label { min-height: 44px; }
+}
+@media (max-height: 350px) and (min-aspect-ratio: 6/5) {
+  #paused { padding-block: 4px; } #paused .drop { min-height: 44px; } #paused .settings { margin: 0; } #paused .text { min-height: 44px; }
+}
 @media (max-width: 350px) { #score { font-size: 28px; } #dock button { min-width: 48px; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
