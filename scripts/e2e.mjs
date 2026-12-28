@@ -1257,6 +1257,23 @@ async function battle() {
   const s = await open({ viewport: { width: 900, height: 700 } }); ok('ひとり用の画面には、対戦のものが出ない', !(await s.evaluate(() => document.getElementById('clock') || document.getElementById('arena') || document.body.className))); await s.context().close()
 }
 
+/** 面が真正面を向くと、丸めの誤差で「1 − 向き」がわずかに負になる。めったに起きないので、誤差を大きくして必ず起こし、真っ黒に欠けないかを見る */
+async function facing() {
+  const f = await open({ viewport: { width: 1280, height: 800 } }, '?battle'); await f.selectOption('#arena [name=skill]', 'idle'); await f.selectOption('#arena [name=hold]', '0'); await f.click('#play'); await reach(f, ['hold'])
+  for (const color of [6, 0]) {
+    const r = await f.evaluate(async color => {
+      const t = window.toron, g = t.game, v = t.view, gl = v.gl.getContext(), m = v.mat.shade, src = m.fragmentShader, W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, a = new Uint8Array(W * H * 4)
+      for (const id of [...g.board.blobs.keys()]) { g.board.blobs.delete(id); t.stage.world.remove(id); v.drop(id) }
+      for (const [x, z] of [[0, 0], [2, 0], [0, 2], [2, 2]]) { const b = g.board.add([[x, 0, z], [x + 1, 0, z], [x, 0, z + 1], [x + 1, 0, z + 1]], color); t.stage.place(b.id, b.cells, b.color) }
+      v.rig.top = true; v.setFade(g.piece.id, 0, true); await new Promise(r => setTimeout(r, 1500))
+      const black = s => { m.fragmentShader = s; m.needsUpdate = true; v.render(0, 1); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); let n = 0; for (let i = 0; i < a.length; i += 4) if (!(a[i] | a[i + 1] | a[i + 2])) n++; return n }
+      let 式 = 0; const off = src.replace(/-dot\(rd, [NF]\)/g, d => { 式++; return `(${d} * 1.0001)` }), out = { ふだん: black(src), 誤差: black(off), 式 }; black(src); return out
+    }, color)
+    ok(`${color === 6 ? '黒い板' : '色のゼリー'}は、面が真正面を向いても欠けない`, r.式 === 2 && !r.ふだん && !r.誤差, JSON.stringify(r))
+  }
+  await f.context().close()
+}
+
 /** 次に出てくるゼリーの表示 */
 async function next() {
   const near = (a, b, d) => a.every((v, i) => Math.abs(v - b[i]) <= d)
@@ -1349,9 +1366,9 @@ async function rooms() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, next, rooms, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, facing, next, rooms, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['next'], ['rooms'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['facing', 'next'], ['rooms'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

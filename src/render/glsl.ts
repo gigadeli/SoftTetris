@@ -478,7 +478,8 @@ void main() {
   float sigS = SCATTER * mA.w * mP.y;
 
   vec3 N = f.n;
-  float cosV = -dot(rd, N);
+  // 面が真正面を向くと、丸めの誤差で1をわずかに超える。1から引いて pow に渡すと画素が壊れ、ぼかしで黒い四角に広がる
+  float cosV = min(1.0, -dot(rd, N));
   if (cosV < 0.02) { N = normalize(N - rd * (0.02 - cosV)); cosV = 0.02; }
 
   float press = mP.x;
@@ -547,7 +548,7 @@ void main() {
   float film = min(1.0, length(touch.xyz) * 3.0);
   vec3 R = reflect(rd, F);
   body *= mix(vec3(1.0), mS.rgb * 0.42 + 0.05, touch.w * 0.85);
-  float fres = 0.0222 + 0.9778 * pow(1.0 - max(0.02, -dot(rd, F)), 5.0);
+  float fres = 0.0222 + 0.9778 * pow(1.0 - clamp(-dot(rd, F), 0.02, 1.0), 5.0);
   fres = mix(fres, 0.40, smoothstep(0.35, 1.0, fres) * 0.55);
   float occ = volume(P + R * 0.42 + N * 0.12).w * 0.55 + volume(P + R * 0.95 + N * 0.1).w * 0.5;
   float open_ = exp(-occ * 1.5) * (1.0 - 0.8 * touch.w);
