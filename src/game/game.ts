@@ -292,14 +292,14 @@ export class Game {
     if (plates > cut) this.events.push({ type: 'attack', plates: plates - cut })
   }
 
-  /** 何も消えなかった手のあとに、来ている板を落とす。落とすものがなければ false */
+  /** 何も消えなかった手のあとに、来ている板を落とす。入りきらない分は、次の手か打ち消しまで残す。落とすものがなければ false */
   private junk(): boolean {
     if (!this.duel?.junk || !this.owed || this.hit || this.chain || this.closing) return false
     this.hit = true
     const h = this.board.heights(), first = BATTLE.smaller.findIndex(s => s.join() === this.duel!.plate.join())
     let ticks = 0
     for (let n = Math.min(this.owed, BATTLE.most); n > 0; n--) {
-      this.owed--
+      const had = this.plates.length
       for (const size of BATTLE.smaller.slice(first)) {
         const fits = platesFit(h, size)
         if (!fits.length) continue
@@ -309,6 +309,8 @@ export class Game {
         ticks = Math.max(ticks, fallTicks(from - at.y))
         break
       }
+      if (this.plates.length === had) break
+      this.owed--
     }
     if (!this.plates.length) return false
     this.events.push({ type: 'junk', plates: this.plates })

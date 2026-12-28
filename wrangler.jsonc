@@ -12,6 +12,11 @@
     "code_update_strategy": { "mode": "deferred", "max_delay": 600 }
   },
   "exports": { "RoomObject": { "type": "durable-object", "storage": "sqlite" } },
+  // 同じ所から1分に、部屋を作る数と、入ろうとする数。試合中のつなぎ直しは1分に30回ほど
+  "ratelimits": [
+    { "name": "MAKE", "namespace_id": "5101", "simple": { "limit": 30, "period": 60 } },
+    { "name": "ENTER", "namespace_id": "5102", "simple": { "limit": 150, "period": 60 } }
+  ],
   "workers_dev": true,
   "preview_urls": false
 }

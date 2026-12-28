@@ -97,7 +97,7 @@ h1 svg { width: 100%; height: auto; stroke-width: 18; }
 #wide label:has(:focus-visible), .pick label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
 #start .drop { margin-top: calc(var(--cell) * .14); min-height: calc(var(--cell) * .86); border-radius: calc(var(--cell) * .2); font-size: calc(var(--cell) * .28); }
 #start p { margin-top: 20px; }
-#versus { align-self: flex-start; padding-right: 24px; margin-top: calc(var(--cell) * .08); }
+#start .text { align-self: flex-start; padding-right: 24px; margin-top: calc(var(--cell) * .08); }
 
 .settings { margin: 20px 0 12px; }
 .settings label { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 48px; white-space: nowrap; }

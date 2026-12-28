@@ -1313,6 +1313,62 @@ async function next() {
   }
 }
 
+/** 友だちとの対戦で、開き直し・切断・時間切れ・裏へ回したとき。npm run room も動かしておく */
+async function comeback() {
+  if ((await fetch('http://localhost:5178/room').catch(() => null))?.status !== 403) { ok('npm run room が動いている', false); return }
+  const VIEW = { viewport: { width: 700, height: 560 } }, [a, b] = [await open(VIEW), await open(VIEW)], SEC = 20
+  const text = (p, s) => p.evaluate(s => document.querySelector(s).innerText.replace(/\s+/g, ' ').trim(), s), over = p => p.waitForSelector('#over:visible', { timeout: 40000 }), both = f => Promise.all([f(a), f(b)])
+  const playing = (p, n) => p.waitForFunction(n => window.toron?.arena?.match === n && !window.toron.arena.over && window.toron.game.phase === 'hold', n, { timeout: 15000 }), wait = ms => a.waitForTimeout(ms)
+  const cut = p => p.evaluate(() => { const l = window.toron.arena.link, o = l.open.bind(l); l.open = () => {}; l.ws.close(); window.join = () => { l.open = o; l.open() } }), join = p => p.evaluate(() => window.join())
+  // 試合の長さは、手元の部屋だけが聞き入れる
+  await a.route('**/room?*', r => r.continue({ url: `${r.request().url()}&sec=${SEC}` }))
+  await a.click('#versus'); await a.click('#make'); await a.waitForSelector('#invite:visible'); const url = `http://localhost:5178/?room=${await text(a, '.number')}`
+  await b.goto(url); await both(p => p.waitForSelector('#ready:visible', { timeout: 15000 }))
+
+  // 準備を済ませて開き直している間に、あいても準備した
+  await a.click('#ready'); await wait(300); await a.goto('about:blank'); await wait(300); await b.click('#ready'); await wait(300); await a.goto(url); await both(p => playing(p, 1))
+  const s = p => p.evaluate(() => ({ 種: window.toron.game.seed, 秒: (window.toron.arena.endAt - performance.now()) / 1000 })), [x, y] = await both(s)
+  ok('準備したまま開き直しても、同じ並び、同じ残り時間で始まる', x.種 === y.種 && Math.abs(x.秒 - y.秒) < 0.5 && x.秒 < SEC, JSON.stringify([x, y]))
+  const clock = await a.evaluate(async () => { const real = Date.now, read = async d => { Date.now = () => real() + d; await new Promise(r => setTimeout(r, 150)); return document.querySelector('#clock b').textContent }, out = [await read(0), await read(6e4), await read(-6e4)]; Date.now = real; return out }), [t0, ...after] = clock.map(t => +t.split(':')[0] * 60 + +t.split(':')[1])
+  ok('端末の時計を直しても、残り時間は変わらない', after.every(t => t0 - t >= 0 && t0 - t <= 1), JSON.stringify(clock))
+  await b.keyboard.press('Space'); await b.waitForFunction(() => window.toron.game.score === 10)
+  // 眠っていた端末の時計の遅れは、画面へ戻ったときに直る
+  await a.evaluate(() => { window.toron.arena.endAt += 5000; document.dispatchEvent(new Event('visibilitychange')) }); await wait(300); ok('遅れた時計は、戻ったときに部屋の残り時間へそろう', Math.abs((await s(a)).秒 - (await s(b)).秒) < 0.5)
+  const late = await a.evaluate(async () => { const t = window.toron, g = t.game; t.arena.endAt = performance.now() - 1; t.act('drop'); const now = [g.phase, g.score, g.drops]; await new Promise(r => setTimeout(r, 1500)); return { now, then: [g.phase, g.score, g.drops], over: document.querySelector('#over').classList.contains('open') } })
+  ok('終わりの時刻を過ぎたら、描画の前に押した手も受け付けない', String(late.now) === 'over,0,0' && String(late.then) === 'over,0,0', JSON.stringify(late)); ok('片方だけ早く終わっても、部屋の時刻までは決まらない', !late.over && !(await b.isVisible('#over')))
+  await both(over); ok('時間切れは、点の高い方がかち', /^まけ スコア 0 あいて [1-9]0/.test(await text(a, '#over')) && /^かち スコア [1-9]0 あいて 0/.test(await text(b, '#over')), `${await text(a, '#over')} | ${await text(b, '#over')}`)
+
+  // 切れている間の「もういちど」と降参は、つなぎ直したときに届く
+  await cut(a); await a.click('#again'); await b.click('#again'); await wait(300); await join(a); await both(p => playing(p, 2)); ok('切れている間に押した「もういちど」が届く', true)
+  await cut(a); await a.keyboard.press('Escape'); await a.click('#quit'); await wait(500); ok('届くまでは、どちらも続く', !(await a.isVisible('#over')) && !(await b.isVisible('#over')))
+  await join(a); await both(over); ok('切れている間の降参が届く', /^まけ/.test(await text(a, '#over')) && /^かち.*あいてが降参しました/.test(await text(b, '#over')), await text(b, '#over'))
+  await a.click('#again'); await b.click('#again'); await both(p => playing(p, 3)); await wait(400); ok('前の降参で、次の試合は終わらない', !(await a.isVisible('#over')) && !(await b.isVisible('#over')))
+
+  // 試合の途中で読み込み直す
+  await wait(1500); await a.goto(url); await both(over); ok('読み込み直して負けた側にも、結果が出る', /^まけ スコア 0 あいて 0 つながりが切れました/.test(await text(a, '#over')) && /^かち.*あいてが離れました/.test(await text(b, '#over')), `${await text(a, '#over')} | ${await text(b, '#over')}`)
+  await a.click('#again'); await b.click('#again'); await both(p => playing(p, 4)); ok('そのまま、もういちど遊べる', await a.evaluate(() => window.toron.game.score === 0 && window.toron.game.piece !== null))
+  await a.keyboard.press('Space'); await a.waitForFunction(() => window.toron.game.score === 10); await wait(100); await a.goto(url); await both(over); ok('一手置いてすぐの読み込み直しも、空の箱で続けさせない', /^まけ スコア 10/.test(await text(a, '#over')) && /^かち/.test(await text(b, '#over')), await text(a, '#over'))
+
+  // 設定を開いたまま裏へ回し、戻って閉じる
+  await a.click('#again'); await b.click('#again'); await both(p => playing(p, 5)); await a.mouse.click(5, 300); await a.waitForFunction(() => window.toron.audio.ready, null, { timeout: 15000 })
+  const hide = on => a.evaluate(on => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => on }); document.dispatchEvent(new Event('visibilitychange')) }, on), quiet = () => a.evaluate(() => window.toron.audio.suspended)
+  await a.keyboard.press('Escape'); await hide(true); await wait(350); await a.evaluate(() => dispatchEvent(new Event('focus'))); const away = await quiet(); await hide(false); await wait(300); const back = await quiet(); await a.click('#resume'); await wait(200)
+  ok('設定を開いたまま裏へ回しても、戻れば音が出る', away && !back && !(await quiet()), `${away} ${back}`)
+  await a.context().close(); await b.context().close()
+}
+
+/** 引っ越す前の住所からの引き継ぎで、どこから来たかがわからないとき */
+async function carry() {
+  const hash = '#carry=' + encodeURIComponent(JSON.stringify({ bestScore: 1230, bestScore5: 400, wide: 5 })), best = p => p.evaluate(() => JSON.parse(localStorage.getItem('toron.v1') ?? '{}').bestScore ?? 0), offer = p => p.locator('#start button', { hasText: '前の記録を引き継ぐ' })
+  for (const [w, h] of [[1440, 900], [360, 640], [844, 390]]) {
+    const p = await open({ viewport: { width: w, height: h } }, hash), box = await offer(p).boundingBox(), above = await p.locator('#versus').boundingBox()
+    ok(`${w}×${h}: 引き継ぐかを選べて、画面に収まる`, !!box && box.y >= above.y + above.height - 1 && box.y + box.height <= h && box.x >= 0 && !p.url().includes('carry') && (await best(p)) === 0, JSON.stringify(box))
+    if (w === 1440) { await offer(p).click(); await p.waitForTimeout(200); ok('選ぶと、記録と広さが移り、ボタンは消える', (await best(p)) === 1230 && !(await offer(p).count()) && await p.evaluate(() => document.querySelector('#wide input:checked').value === '5')) }
+    await p.context().close()
+  }
+  const p = await open(undefined, '#carry=%E3%81'); ok('読めないときは、引き継げなかったと知らせる', await p.evaluate(() => document.getElementById('say').classList.contains('on') && /引き継げませんでした/.test(document.getElementById('say').textContent))); await p.context().close()
+}
+
 /** 友だちとの対戦。npm run room も動かしておく */
 async function rooms() {
   if ((await fetch('http://localhost:5178/room').catch(() => null))?.status !== 403) { ok('npm run room が動いている', false); return }
@@ -1348,8 +1404,7 @@ async function rooms() {
   ok('置けなくなると、まけとかちが出る', /^まけ/.test(await text(a, '#over')) && /^かち/.test(await text(b, '#over')), `${await text(a, '#over')} | ${await text(b, '#over')}`)
   await a.click('#again'); await a.waitForTimeout(200); ok('もういちどは、あいてを待つ', /あいてを待っています/.test(await text(a, '#over')) && !(await a.isVisible('#again'))); await b.click('#again'); await Promise.all([playing(a, 2), playing(b, 2)])
   ok('次の試合は、別の並びで初めから', await a.evaluate(s => window.toron.game.seed !== s && window.toron.game.score === 0 && window.toron.arena.rival.score === 0, x.種))
-  await a.evaluate(() => { const t = window.toron; t.game.score = 70; t.arena.endAt = Date.now() + 300 }); await b.evaluate(() => { window.toron.arena.endAt = Date.now() + 300 }); await Promise.all([seen(a, '#over'), seen(b, '#over')])
-  ok('時間切れは、点の高い方がかち', /^かち/.test(await text(a, '#over')) && /^まけ/.test(await text(b, '#over')) && /あいて 70/.test(await text(b, '#over')))
+  await a.keyboard.press('Escape'); await a.click('#quit'); await Promise.all([seen(a, '#over'), seen(b, '#over')]); ok('降参すると、すぐに決まる', /^まけ/.test(await text(a, '#over')) && /^かち.*あいてが降参しました/.test(await text(b, '#over')))
   await b.click('#exit'); await b.waitForTimeout(300); ok('部屋を出ると、あいてに伝わる', /あいてが部屋を出ました/.test(await text(a, '#over')) && !(await a.isVisible('#again'))); await a.click('#exit'); await a.waitForTimeout(300)
   ok('最初の画面へ戻り、選んであった広さも住所も元のまま', await a.evaluate(() => document.getElementById('start').classList.contains('open') && window.toron.game && !window.toron.arena && document.querySelector('#wide input:checked').value === '4' && location.search === '' && document.body.className === ''))
   const best = await a.evaluate(() => JSON.parse(localStorage.getItem('toron.v1') ?? '{}')); ok('対戦の点は、自己ベストに入らない', !best.bestScore && !best.bestScore5, `${before} → ${JSON.stringify(best)}`)
@@ -1366,9 +1421,9 @@ async function rooms() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, facing, next, rooms, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, facing, next, rooms, comeback, carry, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['facing', 'next'], ['rooms'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['facing', 'next', 'carry'], ['rooms'], ['comeback'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

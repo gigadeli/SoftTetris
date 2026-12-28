@@ -17,6 +17,7 @@ type Screen = 'start' | 'game' | 'toy'
 /** ボタンの地色。どれも濃い文字が読める明るさにそろえる */
 export const BUTTON = ['#36c9c0', '#ff8197', '#ffa05a', '#ffd94f', '#c6a0f6', '#84db80']
 
+export const LEFT = '前の記録を引き継げませんでした'
 const HIGH = '高すぎて置けません', FAR = 'この向きでは届きません'
 // 初めての案内。いま使っている手に合わせる
 const HINTS = { mouse: 'クリックか矢印キーで動かし、ダブルクリックで落とす', touch: 'タップで動かし、ダブルタップで落とす' }
@@ -55,6 +56,8 @@ export interface Arena {
   start(): void
   shown(s: Screen): void
   heard(e: GameEvent): void
+  /** 時間切れなら、手を受け付ける前と盤面を進める前に締める */
+  close?(): void
   /** ルールの1刻みごと */
   tick(): void
   /** 描画1枚ごと。sec は進んだ実際の時間で、止めている間は 0 */
@@ -342,6 +345,14 @@ export class App {
 
   private requality(): void { this.applyQuality(this.saved.quality === 'auto' ? 'high' : this.saved.quality); this.layout() }
 
+  /** 引っ越す前の記録を引き継ぐかを、最初の画面で選んでもらう。take は引き継げたら true */
+  offer(take: () => boolean): void {
+    const b = document.createElement('button')
+    b.className = 'text'; b.textContent = '前の記録を引き継ぐ'
+    b.onclick = () => { b.remove(); if (take()) { this.adopt(load()); this.choose(this.saved.wide) } else { this.say(LEFT, 5000); this.layout() } }
+    $('start').append(b); this.layout()
+  }
+
   /** 別のタブで替わった設定と記録に合わせる。こちらのほうが高い記録は、書き戻して残す */
   private adopt(next: Saved): void {
     const s = this.saved, was = { ...s }
@@ -383,7 +394,7 @@ export class App {
     else this.audio.pause()
   }
   /** 離れていた間を進めないよう、時刻の基準だけを取り直す。補間の端数は残し、止めた画を動かさない */
-  private back(): void { this.last = performance.now(); if (!this.paused) this.audio.resume() }
+  private back(): void { this.last = performance.now(); if (!document.hidden && (!this.paused || this.arena?.live)) this.audio.resume() }
 
   private muteIcon(): void {
     const b = $('mute')
@@ -431,6 +442,7 @@ export class App {
   }
 
   private letGo(low: boolean): void {
+    this.arena?.close?.()
     if (this.game.phase === 'hold' && !this.game.target()) { this.say(HIGH, Infinity); return }
     this.game.release(low)
   }
@@ -580,7 +592,7 @@ export class App {
   /** 120 Hzの1刻み。2回に1回、60 Hzのルールを進める */
   private advance(): void {
     if (this.screen === 'game') {
-      if (this.half === 0 && !this.arena?.waiting) { this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece); this.arena?.tick() }
+      if (this.half === 0 && !this.arena?.waiting) { this.arena?.close?.(); this.game.tick(); this.events(this.game.drain()); this.stage.follow(this.game.piece); this.arena?.tick() }
       this.half ^= 1
     } else (this.bench ?? this.toy).follow()
     const c = sounding(this.audio, this.stage, this.speed === 1 && this.screen !== 'start')

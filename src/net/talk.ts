@@ -24,10 +24,12 @@ export type Up =
 /** 部屋 → 端末。junk の total も、その試合で受けた板の合計 */
 export type Down =
   | { t: 'no'; why: 'version' | 'none' | 'full' | 'closed' }
-  | { t: 'room'; wide: Wide; rule: Rule; rival: 'none' | 'away' | 'here'; ready: boolean }
+  | { t: 'room'; wide: Wide; rule: Rule; rival: 'none' | 'away' | 'here'; ready: boolean; game: number }
   | { t: 'start'; game: number; seed: number; in: number; sec: number }
   | ({ t: 'rival'; game: number } & Turned)
   | { t: 'junk'; game: number; total: number }
+  /** 試合が終わるまでの残り ms */
+  | { t: 'time'; game: number; left: number }
   | { t: 'gone'; game: number; on: boolean }
   | { t: 'end'; game: number; win: 'you' | 'rival' | null; you: number; rival: number; why: Why }
 
@@ -41,9 +43,10 @@ const pileOk = (v: unknown): v is Pile => {
   return v.every(b => Array.isArray(b) && b.length > 1 && (n += b.length - 1) <= CELLS && count(b[0], 6) && b.every(c => count(c, CELLS)))
 }
 
+const bytes = new TextEncoder()
 /** 届いた文を読む。形が違うもの、大きすぎるものは null */
 export function readUp(text: unknown): Up | null {
-  if (typeof text !== 'string' || text.length > LONGEST) return null
+  if (typeof text !== 'string' || text.length > LONGEST || bytes.encode(text).length > LONGEST) return null
   let m: Record<string, unknown>
   try { m = JSON.parse(text) as Record<string, unknown> } catch { return null }
   if (!m || typeof m !== 'object') return null

@@ -1,8 +1,9 @@
-import { App } from './app/app'
+import { App, LEFT } from './app/app'
 import { adopt } from './app/store'
 
 const q = new URLSearchParams(location.search)
-if (adopt(location.hash, document.referrer)) history.replaceState(null, '', location.pathname + location.search)
+const { hash } = location, carried = adopt(hash, document.referrer)
+if (carried !== 'none') history.replaceState(null, '', location.pathname + location.search)
 // 3D表示の準備は数百ミリ秒かかる。題名とボタンを先に描いてから始める
 await new Promise(r => requestAnimationFrame(() => setTimeout(r)))
 try {
@@ -10,6 +11,8 @@ try {
   const lab = q.has('lab') ? await import('./app/lab') : null
   const app = new App(!!lab)
   lab?.openLab(app)
+  if (carried === 'ask') app.offer(() => adopt(hash, '', true) === 'done')
+  else if (carried === 'failed') app.say(LEFT, 5000)
   // 対戦の試作。相手は自動で、通信はしない
   if (q.has('battle')) (await import('./battle/arena')).openArena(app)
   // 友だちから届いたリンク

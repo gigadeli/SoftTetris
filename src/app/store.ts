@@ -66,18 +66,23 @@ export function save(s: Saved, patch: Partial<Saved>): void {
 const OLD = 'https://toron-91g.pages.dev'
 /**
  * 引っ越す前の住所から運ばれてきた記録を合わせる。記録は高いほうを残し、設定はここにまだ何もないときだけ使う。
- * hash は住所の # から後ろ、from は直前に開いていたページ。運ばれてきた形なら true を返し、呼んだ側が住所から消す
+ * hash は住所の # から後ろ、from は直前に開いていたページ。sure は、遊ぶ人が引き継ぐと選んだとき。
+ * none 以外なら運ばれてきた形なので、呼んだ側が住所から消す
  */
-export function adopt(hash: string, from: string): boolean {
-  if (!hash.startsWith('#carry=')) return false
+export function adopt(hash: string, from: string, sure = false): Carried {
+  if (!hash.startsWith('#carry=')) return 'none'
   try {
     // よそのページが細工したリンクで、記録を書き換えられないようにする
-    if (new URL(from).origin !== OLD) return true
+    if (from && !sure && new URL(from).origin !== OLD) return 'other'
     const text = decodeURIComponent(hash.slice(7)), raw: unknown = JSON.parse(text)
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return true
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'failed'
     const old = parse(text), now = stored()
+    // どこから来たかを知らせないブラウザでは、勝手に書かず、本人に選んでもらう
+    if (!from && !sure) return ahead(old, now ?? DEFAULT) ? 'ask' : 'other'
     if (now) raise(now, old)
     localStorage.setItem(KEY, JSON.stringify(now ?? old))
-  } catch { /* 読めない中身や、保存できない端末では、引き継がずに始める */ }
-  return true
+    return 'done'
+  } catch { return 'failed' }
 }
+/** none 運ばれてきていない、done 引き継いだ、ask 本人に確かめる、other 受け取らない、failed 読めないか保存できない */
+export type Carried = 'none' | 'done' | 'ask' | 'other' | 'failed'

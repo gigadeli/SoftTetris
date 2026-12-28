@@ -35,6 +35,7 @@ class Rooms implements Arena {
   private room: Extract<Down, { t: 'room' }> | null = null
   /** 何試合目か。0 は、まだ始めていない */
   private match = 0
+  /** 始まりと終わり。端末の時計を直されても動かないよう、performance.now() で数える */
   private startAt = 0
   private endAt = 0
   private over = true
@@ -44,6 +45,9 @@ class Rooms implements Arena {
   private changed = false
   private last: Up | null = null
   private final: Up | null = null
+  /** 部屋が受け取ったとわかるまで持っておく、準備と降参。どちらも、何試合目に押したか */
+  private wants: number | null = null
+  private quits = 0
   private rival = { score: 0, owed: 0 }
 
   constructor(private readonly app: App) {
@@ -67,7 +71,7 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
     $('#ready').onclick = () => this.start()
     $('#invite').onclick = () => void this.invite()
     const add = (to: string, id: string, text: string, act: () => void): void => { const b = document.createElement('button'); b.id = id; b.className = 'text'; b.textContent = text; b.onclick = act; $(to).append(b) }
-    add('#paused .row', 'quit', '降参する', () => { this.link?.send({ t: 'quit', game: this.match }); app.setPaused(false) })
+    add('#paused .row', 'quit', '降参する', () => { this.quits = this.match; this.link?.send({ t: 'quit', game: this.match }); app.setPaused(false) })
     add('#over', 'exit', '部屋を出る', () => this.leave())
     document.addEventListener('visibilitychange', () => { if (!this.link) return; this.link.send({ t: document.hidden ? 'away' : 'back' }); if (!document.hidden) this.link.nudge() })
   }
@@ -101,7 +105,7 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
 
   private enter(room: string): void {
     this.link?.close()
-    this.number = room; this.room = null; this.match = 0; this.over = true; this.last = this.final = null
+    this.number = room; this.room = null; this.match = 0; this.over = true; this.last = this.final = this.wants = null; this.quits = 0
     history.replaceState(null, '', `${location.pathname}?room=${room}`)
     this.table.querySelector('.number')!.textContent = room
     this.sheet(this.table); this.refresh()
@@ -154,6 +158,7 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
       // 切れている間に進んだ分。どちらも合計や最後の姿なので、二度届いてもよい
       if (this.last) this.link?.send(this.last)
       if (this.final) this.link?.send(this.final)
+      if (this.quits && !this.over) this.link?.send({ t: 'quit', game: this.quits })
     } else if (!this.over) this.app.say(LOST, Infinity)
     else if (this.table.classList.contains('open')) this.table.querySelector('.note')!.textContent = LOST
   }
@@ -161,15 +166,22 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
   private hear(m: Down): void {
     const { app } = this
     if (m.t === 'no') { this.link?.close(); this.link = null; this.leave(NO[m.why]); return }
-    if (m.t === 'room') { this.room = m; this.refresh(); return }
+    if (m.t === 'room') {
+      // 押した「はじめる」が、切れていて届いていなかった
+      if (this.wants === m.game && !m.ready) { m.ready = true; this.link?.send({ t: 'ready' }) } else if (this.wants !== m.game) this.wants = null
+      this.room = m; this.refresh(); return
+    }
     if (m.t === 'start') { if (m.game !== this.match) this.begin(m); return }
+    if (m.t === 'end' && m.game > this.match && this.room) this.missed(m)
     if (m.game !== this.match || this.over) return
     switch (m.t) {
       case 'rival': this.rival = m; this.hud.draw(unpack(m.pile, WIDE)); return
       case 'junk': if (m.total > this.got) { app.game.receive(m.total - this.got); this.got = m.total; this.changed = true } return
+      // 眠っていた端末の時計は遅れる。届くまでの遅れも含め、いちばん早い見積もりが正しい
+      case 'time': this.endAt = Math.min(this.endAt, performance.now() + m.left); return
       case 'gone': if (m.on) app.say(AWAY, Infinity); else app.unsay(AWAY); return
       case 'end': {
-        this.over = true
+        this.over = true; this.quits = 0
         for (const t of [AWAY, STUCK, LOST]) app.unsay(t)
         this.count.hidden = true
         app.game.close()
@@ -183,16 +195,28 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
   }
 
   private begin(m: Extract<Down, { t: 'start' }>): void {
+    this.startAt = performance.now() + m.in; this.endAt = this.startAt + m.sec * 1000
+    this.set(m.game, m.seed)
+    this.frame()
+  }
+  /** 読み込み直すなどして見ていないうちに決まった試合。空の箱を置いて、結果だけを見せる */
+  private missed(m: Extract<Down, { t: 'end' }>): void {
+    this.startAt = this.endAt = performance.now()
+    this.set(m.game, 0)
+    this.rival.score = m.rival; document.getElementById('score')!.textContent = m.you.toLocaleString('ja-JP')
+    document.getElementById('say')!.classList.remove('on')
+  }
+  /** 新しい箱を用意する */
+  private set(game: number, seed: number): void {
     const { app } = this, { wide, rule } = this.room!, plate = BATTLE.plate[wide]!, junk = rule === 'junk'
-    this.match = m.game; this.over = false
-    this.startAt = Date.now() + m.in; this.endAt = this.startAt + m.sec * 1000
-    this.n = this.sent = this.got = 0; this.changed = false; this.last = this.final = null; this.rival = { score: 0, owed: 0 }
+    this.match = game; this.over = false
+    this.n = this.sent = this.got = this.quits = 0; this.changed = false; this.last = this.final = this.wants = null; this.rival = { score: 0, owed: 0 }
     app.stage.widen(wide as Wide)
-    app.startGame(m.seed, { plate, holdSec: BATTLE.holdSec, junk } satisfies Duel)
+    app.startGame(seed, { plate, holdSec: BATTLE.holdSec, junk } satisfies Duel)
     if (junk) app.stage.expect(plateCells(plate))
     this.table.classList.remove('open')
     document.body.classList.add('duel')
-    app.layout(); this.hud.draw([]); this.frame()
+    app.layout(); this.hud.draw([])
   }
 
   // ---- 試合 ----
@@ -200,10 +224,12 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
   /** 「はじめる」と「もういちど」。二人がそろうと、部屋から始まりが届く */
   start(): void {
     this.link?.send({ t: 'ready' })
-    if (this.room) { this.room.ready = true; this.refresh() }
+    if (this.room) { this.wants = this.room.game; this.room.ready = true; this.refresh() }
   }
 
-  get waiting(): boolean { return !this.over && Date.now() < this.startAt }
+  get waiting(): boolean { return !this.over && performance.now() < this.startAt }
+  /** 描画を待たずに締める。期限のあとに押した手は受け付けない */
+  close(): void { if (!this.over && performance.now() >= this.endAt) this.app.game.close() }
 
   shown(s: string): void { document.body.classList.toggle('duel', s === 'game') }
 
@@ -230,12 +256,12 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
 
   frame(): void {
     if (this.over && this.app.over) return
-    const now = Date.now(), g = this.app.game, wait = this.over ? 0 : this.startAt - now
+    const now = performance.now(), g = this.app.game, wait = this.over ? 0 : this.startAt - now
     this.count.hidden = wait <= 0
     if (wait > 0) this.count.textContent = String(Math.ceil(wait / 1000))
     // 時間は実際の時刻で数える。描画が遅い端末でも、試合は長くならない
     const sec = Math.max(0, (this.endAt - Math.max(now, this.startAt)) / 1000)
-    if (sec === 0) g.close()
+    this.close()
     this.hud.show({ sec, left: g.left, owed: g.owed, theirs: this.rival.owed, score: this.rival.score })
   }
 }

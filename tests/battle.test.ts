@@ -94,6 +94,21 @@ describe('じゃまの板', () => {
     // 空きが一マスなら、一枚だけが入って最上段をそろえる。残りは行き場がなく、消えた面で道が開く
     const last = from(Array.from({ length: 5 }, () => '#.' + '#'.repeat(14)).concat('.' + '#'.repeat(15)), DUEL, 3); last.run(() => last.g.phase === 'hold')
     expect(last.of('junk')[0]!.plates).toHaveLength(1); expect(last.of('clear')).toHaveLength(1); expect(last.g.isStuck).toBe(false)
+    // 入らなかった2枚は残り、板が消した1面は、相手へ送らずにそのうちの1枚を打ち消す
+    expect([last.g.owed, last.of('attack').length]).toEqual([1, 0])
+  })
+  it.each([4, 5] as const)('受けた枚数は、いつでも、落ちた分・打ち消した分・残りの合計に等しい (%i)', wide => {
+    setWide(wide)
+    for (let seed = 1; seed <= 12; seed++) {
+      const g = new Game(seed, DUEL), bot = new Bot(g, { think: 0.2, miss: 4 }, seed); let got = 0, put = 0, cut = 0
+      for (let i = 0; i < 9000 && g.phase !== 'over'; i++) {
+        if (i % 150 === 0 && got < 60) { g.receive(2); got += 2 }
+        const was = g.owed; bot.tick(); g.tick()
+        for (const e of g.drain()) { if (e.type === 'junk') put += e.plates.length; else if (e.type === 'clear') cut += was - g.owed }
+        if (put + cut + g.owed !== got) throw new Error(`${seed}: ${got}枚のうち 落ちた${put} 打ち消し${cut} 残り${g.owed}`)
+      }
+      expect(put).toBeGreaterThan(0)
+    }
   })
   it('板が面をそろえると、一緒に消えて点になり、相手へも送る', () => {
     const t = from(['..##..##########'], DUEL, 1); t.run(() => t.g.phase === 'hold' || t.g.phase === 'over')

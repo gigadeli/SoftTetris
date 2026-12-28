@@ -3,7 +3,14 @@ import { WIDES, type Wide } from '../src/game/types'
 import { PING, PONG, readUp, type Down, type Rule } from '../src/net/talk'
 import { newTable, Room, type Table } from './room'
 
-type Env = { ROOM: { getByName(name: string): { open(wide: Wide, rule: Rule): Promise<boolean>; fetch(r: Request): Promise<Response> } } }
+type Limit = { limit(o: { key: string }): Promise<{ success: boolean }> }
+type Env = {
+  ROOM: { getByName(name: string): { open(wide: Wide, rule: Rule, sec?: number): Promise<boolean>; fetch(r: Request): Promise<Response> } }
+  /** 同じ所から、部屋を作る数と、部屋へ入ろうとする数の上限 */
+  MAKE: Limit; ENTER: Limit
+  /** 手元で動かすときだけ入る。試合の長さを短く頼める */
+  SHORT?: string
+}
 /** つながり一本に付ける控え。席に着いた人の合い札だけを持つ */
 type Tag = { key: string } | null
 
@@ -20,17 +27,18 @@ export class RoomObject extends DurableObject<Env> {
   constructor(ctx: State, env: Env) {
     super(ctx, env)
     const t = ctx.storage.kv.get<Table>('table')
-    this.room = t ? new Room(t) : null
+    this.room = t ? this.host(t) : null
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG))
   }
 
   /** 使われていない番号なら、部屋を用意する */
-  open(wide: Wide, rule: Rule): boolean {
+  open(wide: Wide, rule: Rule, sec?: number): boolean {
     if (this.room) return false
-    this.room = new Room(newTable(wide, rule, Date.now()))
-    this.keep()
+    this.room = this.host({ ...newTable(wide, rule, Date.now()), ...(sec ? { sec } : {}) })
+    void this.keep()
     return true
   }
+  private host(t: Table): Room { return new Room(t, i => { const s = this.sock(i); return s ? this.ctx.getWebSocketAutoResponseTimestamp(s)?.getTime() ?? 0 : null }) }
 
   fetch(): Response {
     const pair = new WebSocketPair(), ws = pair[1], many = this.ctx.getWebSockets().length >= SOCKETS
@@ -39,10 +47,10 @@ export class RoomObject extends DurableObject<Env> {
     return upgrade(pair[0])
   }
 
-  webSocketMessage(ws: Sock, text: string | ArrayBuffer): void {
+  async webSocketMessage(ws: Sock, text: string | ArrayBuffer): Promise<void> {
     const now = Date.now(), r = this.rate.get(ws)
     if (!r || now - r.at >= 1000) this.rate.set(ws, { at: now, n: 1 })
-    else if (++r.n > PER_SEC) { ws.close(1008); this.lost(ws); return }
+    else if (++r.n > PER_SEC) { ws.close(1008); await this.lost(ws); return }
     const m = readUp(text)
     if (!m || !this.room) return
     if (m.t !== 'hello') { const i = this.seat(ws); if (i < 0) return; this.room.heard(i, m, now) }
@@ -53,25 +61,23 @@ export class RoomObject extends DurableObject<Env> {
       for (const o of this.ctx.getWebSockets()) if (o !== ws && (o.deserializeAttachment() as Tag)?.key === m.key) { o.serializeAttachment(null); o.close(4001) }
       ws.serializeAttachment({ key: m.key } satisfies Tag)
     }
-    this.keep()
+    await this.keep()
   }
 
-  webSocketClose(ws: Sock): void { this.lost(ws) }
-  webSocketError(ws: Sock): void { this.lost(ws) }
+  webSocketClose(ws: Sock): Promise<void> { return this.lost(ws) }
+  webSocketError(ws: Sock): Promise<void> { return this.lost(ws) }
 
   async alarm(): Promise<void> {
     this.alarmAt = 0
     if (!this.room) return
-    const alive = (i: number): number | null => { const s = this.sock(i); return s ? this.ctx.getWebSocketAutoResponseTimestamp(s)?.getTime() ?? 0 : null }
-    if (this.room.wake(Date.now(), alive)) { await this.shut(); return }
-    this.keep()
+    if (this.room.wake(Date.now())) await this.shut(); else await this.keep()
   }
 
-  private lost(ws: Sock): void {
+  private async lost(ws: Sock): Promise<void> {
     const i = this.seat(ws)
     ws.serializeAttachment(null)
     if (i < 0) return
-    this.room!.left(i, Date.now()); this.keep()
+    this.room!.left(i, Date.now()); await this.keep()
   }
 
   private seat(ws: Sock): number { const key = (ws.deserializeAttachment() as Tag)?.key; return key ? this.room?.table.seats.findIndex(s => s?.key === key) ?? -1 : -1 }
@@ -79,25 +85,27 @@ export class RoomObject extends DurableObject<Env> {
   private say(ws: Sock | undefined, m: Down): void { try { ws?.send(JSON.stringify(m)) } catch { /* 閉じかけのつながり。つなぎ直したときに、今の様子を送り直す */ } }
 
   /** たまった文を送り、いまの状態を残し、次の目覚ましを掛ける */
-  private keep(): void {
+  private async keep(): Promise<void> {
     const { room, ctx } = this
     if (!room) return
     for (const { to, m } of room.drain()) this.say(this.sock(to), m)
     // 二人とも出ていったら、閉じる時刻を待たずに片づける
-    if (room.empty) { void this.shut(); return }
+    if (room.empty) { await this.shut(); return }
     ctx.storage.kv.put('table', room.table)
     if (room.next !== this.alarmAt) { this.alarmAt = room.next; void ctx.storage.setAlarm(this.alarmAt) }
   }
 
   private async shut(): Promise<void> {
-    this.room = null
+    this.room = null; this.alarmAt = 0
     for (const s of this.ctx.getWebSockets()) { this.say(s, { t: 'no', why: 'closed' }); s.close(1000) }
     await this.ctx.storage.deleteAll()
   }
 }
 
 /** 同じ住所のページから来たものだけを通す */
-const ours = (r: Request): boolean => { try { return new URL(r.headers.get('origin') ?? '').host === r.headers.get('host') } catch { return false } }
+const ours = (r: Request): boolean => r.headers.get('origin') === `${new URL(r.url).protocol}//${r.headers.get('host')}`
+/** 続けて何度も頼まれていないか。電話の回線では大勢が同じ住所に見えるので、上限はゆるくしてある */
+const often = async (r: Request, by: Limit): Promise<boolean> => !(await by.limit({ key: r.headers.get('cf-connecting-ip') ?? '' })).success
 const sixDigits = (): string => String(100_000 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 900_000))
 
 export default {
@@ -105,11 +113,16 @@ export default {
     const path = /^\/room(?:\/(\d{6}))?$/.exec(new URL(r.url).pathname)
     if (!path) return new Response(null, { status: 404 })
     if (!ours(r)) return new Response(null, { status: 403 })
-    if (path[1]) return r.headers.get('upgrade') === 'websocket' ? env.ROOM.getByName(path[1]).fetch(r) : new Response(null, { status: 426 })
+    if (path[1]) {
+      if (r.headers.get('upgrade') !== 'websocket') return new Response(null, { status: 426 })
+      return (await often(r, env.ENTER)) ? new Response(null, { status: 429 }) : env.ROOM.getByName(path[1]).fetch(r)
+    }
     if (r.method !== 'POST') return new Response(null, { status: 405 })
     const q = new URL(r.url).searchParams, wide = Number(q.get('wide')) as Wide, rule = q.get('rule') as Rule
     if (!WIDES.includes(wide) || !['junk', 'score'].includes(rule)) return new Response(null, { status: 400 })
-    for (let i = 0; i < 8; i++) { const room = sixDigits(); if (await env.ROOM.getByName(room).open(wide, rule)) return Response.json({ room }) }
+    if (await often(r, env.MAKE)) return new Response(null, { status: 429 })
+    const sec = env.SHORT ? Number(q.get('sec')) || undefined : undefined
+    for (let i = 0; i < 8; i++) { const room = sixDigits(); if (await env.ROOM.getByName(room).open(wide, rule, sec)) return Response.json({ room }) }
     return new Response(null, { status: 503 })
   },
 }
