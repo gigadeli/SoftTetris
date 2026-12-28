@@ -1,5 +1,6 @@
-import { LOOK } from '../tuning'
+import { GLITTER, LOOK } from '../tuning'
 import { SINK } from './dents'
+import { GLITTER_GLSL } from './glitter'
 import { RIM_GLSL, WIDE_GLSL } from './liquid'
 
 /** 全パスで共通のスタジオ、台座、光の計算。色は線形空間。 */
@@ -317,7 +318,8 @@ uniform usampler2D uFrontN, uBackN;  // 一つ奥の層。融け合った相手�
 uniform sampler2D uBehindN;         // その層を重ねる前の画
 uniform int uNext, uTop;
 uniform sampler2D uBlobs;           // [吸収 rgb, 表示濃度] [散乱 rgb, 反射の強さ] [潰れ, 色の濃縮, 隣と溶け合う度合い, 液の高さ+1と色の地図の割合]
-                                    // [混色の地図のずれ xyz, 縦の倍率。0なら使わず、負なら首] [首の向き÷長さ, もう一方の塊]
+                                    // [混色の地図のずれ xyz, 縦の倍率。0なら使わず、負なら首] [首の向き÷長さ, もう一方の塊。首でなければ先頭がラメの濃さ]
+                                    // [ラメの板を元の形へ戻す 3×4 の行列]
 uniform sampler3D uMixA, uMixS;     // 混ざった色 [吸収/4, 有無] [散乱, つなぎ目からの近さ]
 uniform int uMarch, uLightSteps, uTouch;
 out vec4 outColor;
@@ -356,6 +358,7 @@ vec3 lightAt(vec3 p, vec3 absorb) {
   return key * vec3(1.0, 0.985, 0.95) * 0.98 + sky * vec3(0.84, 0.82, 1.0) * 0.24 + bounce * vec3(1.0, 0.95, 0.98) * 0.80;
 }
 
+${GLITTER_GLSL}
 /**
  * 隣のゼリーと触れ合う境目。画面上の近い画素から、相手の表面までの実際の距離を測る。
  * 戻り値: xyz=相手の法線の合計(膜の丸み用)、w=影の濃さ
@@ -528,6 +531,15 @@ void main() {
     }
   }
 
+  // --- じゃまの板のラメ ---
+  float flakes = mM.w < 0.0 ? 0.0 : texelFetch(uBlobs, ivec2(int(f.id), 4), 0).x;
+  if (flakes > 0.0) {
+    ivec2 at = ivec2(int(f.id), 5);
+    mat4 M = transpose(mat4(texelFetch(uBlobs, at, 0), texelFetch(uBlobs, at + ivec2(0, 1), 0), texelFetch(uBlobs, at + ivec2(0, 2), 0), vec4(0, 0, 0, 1)));
+    // 現れるときは、黒い地が濃くなるのに合わせて見せる
+    body = glitter(body, P, T, len, M, absorb, sigS, flakes * mA.w * mA.w);
+  }
+
   // --- 表面の濡れた反射 ---
   // 触れ合う境目は濡れた膜でつながる。相手の面へなだらかに向きを変え、細い光が溜まる
   vec3 F = normalize(N + touch.xyz * 0.9);
@@ -546,6 +558,7 @@ void main() {
   // 合わせ目の内側の面は、光を返さない
   float shine = mS.w * (1.0 - sf);
   vec3 col = body * (1.0 - fres * shine) + spec * shine;
+  if (flakes > 0.0) col += vec3(${GLITTER.rim.map(v => v.toFixed(3)).join(', ')}) * flakes * mA.w * pow(1.0 - cosV, 2.5) * (1.0 - sf);
   // 消えかけの塊は、屈折の輪郭も残さず奥へ溶ける
   col = mix(texelFetch(uBehind, px, 0).rgb, col, smoothstep(0.0, 0.22, mA.w));
   outColor = vec4(col, 1.0);
@@ -688,11 +701,12 @@ void main() {
     float s = sin(vInfo.w), k = cos(vInfo.w);
     q = vec2(k * q.x + s * q.y, -s * q.x + k * q.y) / 0.42 + 0.5;
     if (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0) discard;
-    // どの色のゼリーの上でも読めるよう、濃い数字のまわりを淡く抜く
+    // どの色のゼリーの上でも読めるよう、濃い数字のまわりを淡く抜く。黒い板の上では白黒を入れ替える
+    bool dark = vEdge.x > 0.5;
     vec2 t = vec2((vInfo.y + q.x) / 7.0, 1.0 - q.y);
-    float ink = texture(uDigits, t).a, halo = smoothstep(0.02, 0.45, textureLod(uDigits, t, 3.0).a) * 0.55;
+    float ink = texture(uDigits, t).a, halo = smoothstep(0.02, 0.45, textureLod(uDigits, t, 3.0).a) * (dark ? 0.85 : 0.55);
     a = max(ink, halo) * vInfo.z * mix(1.0, 0.35, hidden);
-    c = mix(vec3(1.0), vec3(0.13, 0.07, 0.26), ink);
+    c = dark ? mix(vec3(0.02, 0.012, 0.03), vec3(1.0), ink) : mix(vec3(1.0), vec3(0.13, 0.07, 0.26), ink);
   }
   a *= uShow;
   outColor = vec4(c * a, a);

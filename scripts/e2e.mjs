@@ -1174,6 +1174,14 @@ async function battle() {
   await hold(1); await p.waitForTimeout(100); const b = await now()
   ok('手が着いたあとに3枚落ちて、箱に残る', b.塊 === 4 && b.板 === 0 && b.印 === 0 && b.点 === 10, JSON.stringify(b))
   ok('描いている柔体も、盤面と同じ数', await p.evaluate(() => [...window.toron.game.board.blobs.keys()].every(id => window.toron.stage.world.bodies.has(id))))
+  // ラメは板だけに付く。箔を探すのをやめた画と比べて、板の所だけが変わる
+  const glit = await p.evaluate(() => {
+    const t = window.toron, v = t.view, gl = v.gl.getContext(), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, u = v.mat.shade.uniforms.uFlakes, was = u.value
+    const shot = n => { u.value = n; v.render(0, 1); const a = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); return a }, on = shot(was), off = shot(0); u.value = was
+    let n = 0; for (let i = 0; i < on.length; i += 4) if (Math.abs(on[i] - off[i]) + Math.abs(on[i + 1] - off[i + 1]) + Math.abs(on[i + 2] - off[i + 2]) > 40) n++
+    return { 変わった画素: n, 濃さ: [...v.views.values()].map(w => [w.body.color === 6, v.blobData[(256 * 4 + w.slot) * 4]]) }
+  })
+  ok('板にだけラメが付く', glit.変わった画素 > 3000 && glit.濃さ.filter(a => a[0]).length === 3 && glit.濃さ.every(([junk, k]) => k === (junk ? 1 : 0)), JSON.stringify(glit))
   const t0 = Date.now(); await hold(2); const sec = (Date.now() - t0) / 1000
   ok('持ち時間の7秒が過ぎると、ひとりでに落ちる', sec > 6 && sec < 11, sec.toFixed(1))
   await p.keyboard.press('Escape'); const c = await now(); await p.waitForTimeout(700); const d = await now()
@@ -1188,6 +1196,14 @@ async function battle() {
   const saved = await p.evaluate(() => JSON.parse(localStorage.getItem('toron.v1') ?? '{}'))
   ok('対戦の点は、自己ベストに入らない', !saved.bestScore && !saved.bestCleared, `${before} → ${JSON.stringify(saved)}`)
   await p.click('#again'); await hold(0); const e = await now(); ok('もういちどで、新しい試合になる', e.残り > 170 && e.点 === 0 && e.塊 === 0, JSON.stringify(e))
+  // 板の混じった層を消す。ラメは液と一緒に薄れ、あとの塊や液に残らない
+  await p.evaluate(() => {
+    const t = window.toron, g = t.game, put = (c, ...cells) => { const b = g.board.add(cells, c); t.stage.place(b.id, b.cells, b.color) }, sq = (x, z) => [[x, 0, z], [x + 1, 0, z], [x, 0, z + 1], [x + 1, 0, z + 1]]
+    put(1, ...sq(2, 0)); put(3, ...sq(0, 2)); put(6, ...sq(2, 2)); g.hold('square', 0, { x: 0, z: 0 }); window.__k = []
+    const f = () => { for (const w of t.view.flows) for (const q of w.parts) if (q.film) window.__k.push([q.data.body.color === 6, +t.view.blobData[(256 * 4 + q.slot) * 4].toFixed(3)]); if (window.__k) requestAnimationFrame(f) }; f()
+  })
+  await p.keyboard.press('Space'); await hold(1); const k = await p.evaluate(() => { const k = window.__k; window.__k = null; return k }), junk = k.filter(a => a[0]).map(a => a[1])
+  ok('溶けると、ラメは液と一緒に薄れて消える', junk.length > 4 && junk[0] > 0.5 && junk.at(-1) === 0 && junk.every((v, i) => !i || v <= junk[i - 1]) && k.every(a => a[0] || a[1] === 0), JSON.stringify(junk))
   await p.keyboard.press('Escape'); await p.click('#home'); await p.waitForTimeout(200); ok('最初の画面では、対戦の表示を片づける', !(await p.isVisible('#clock')) && !(await p.isVisible('#rival')))
   await p.context().close()
   // どの画面でも、残り時間・あいて・ボタン・点が重ならない

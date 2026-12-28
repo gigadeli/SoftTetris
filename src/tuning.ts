@@ -208,8 +208,16 @@ export const JELLIES = [
   { name: '紫', absorb: [0.80, 1.85, 0.32], scatter: [0.42, 0.15, 0.68] },
   { name: '緑', absorb: [1.45, 0.22, 1.7], scatter: [0.22, 0.68, 0.20] },
   // 対戦のじゃまの板だけに使う
-  { name: '乳白', absorb: [0.03, 0.05, 0.02], scatter: [1.0, 0.97, 1.0] },
+  { name: '黒', absorb: [2.6, 3.0, 2.7], scatter: [0.045, 0.030, 0.050] },
 ] as const
+
+/** じゃまの板に散らすラメ。大小とも [1マスの分割数, 密度, 半径(分割した1マスに対して)] */
+export const GLITTER = {
+  big: [6, 0.22, 0.42], fine: [13, 0.20, 0.42],
+  reach: 1.0,             // 表からこの深さまで描く(マス)。奥の箔は黒い地に沈んで見えない
+  gone: [2, 13],          // 溶け始めてから、この間に液へ紛れて消える(刻み)
+  rim: [0.20, 0.17, 0.30], // 板どうしの境目が分かるように、縁へ足す光
+} as const
 
 export const CAMERA = {
   fov: 21, elevation: 36, azimuth: 30, topElevation: 86,
@@ -251,11 +259,13 @@ export type Quality = {
   fineMelt: boolean
   /** 融け合う色の地図の細かさ(1マスの分割数)と、細い筋まで描くか */
   dye: number; veins: boolean
+  /** ラメを探すマスの数の上限と、細かい粒まで描くか */
+  flakes: number; fine: boolean
 }
 export const QUALITY: Record<QualityName, Quality> = {
-  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 4, loose: 4, pool: 14, seek: 7, grains: 12, fineMelt: true, dye: 14, veins: true },
-  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 2, loose: 2, pool: 12, seek: 5, grains: 12, fineMelt: false, dye: 10, veins: true },
-  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 1, pool: 9, seek: 4, grains: 9, fineMelt: true, dye: 6, veins: false },
+  high: { layers: 3, scale: 1.5, maxPixels: 4.4e6, mesh: 'high', march: 5, lightSteps: 4, bubbles: true, lightMap: 512, touch: true, substeps: 6, strings: 3, drips: 4, loose: 4, pool: 14, seek: 7, grains: 12, fineMelt: true, dye: 14, veins: true, flakes: 28, fine: true },
+  medium: { layers: 2, scale: 1.15, maxPixels: 2.0e6, mesh: 'high', march: 3, lightSteps: 3, bubbles: true, lightMap: 384, touch: true, substeps: 4, strings: 2, drips: 2, loose: 2, pool: 12, seek: 5, grains: 12, fineMelt: false, dye: 10, veins: true, flakes: 24, fine: true },
+  low: { layers: 2, scale: 0.8, maxPixels: 0.75e6, mesh: 'low', march: 2, lightSteps: 2, bubbles: false, lightMap: 256, touch: false, substeps: 4, strings: 1, drips: 1, loose: 1, pool: 9, seek: 4, grains: 9, fineMelt: true, dye: 6, veins: false, flakes: 12, fine: false },
 }
 
 export const AUDIO = {

@@ -2,7 +2,9 @@ import { BUTTON } from '../app/app'
 import { cellKey, SIZE, type V3 } from '../game/types'
 import { CAMERA } from '../tuning'
 
-const MILK = '#f3eff8', INK = '#3a2856'
+const INK = '#3a2856'
+/** じゃまの板。黒い地に虹色の粒を、面ごとに決まった所へ散らす */
+const JUNK = '#2a2133', SPECKS = ['#7ff0d8', '#ff9ad5', '#9db4ff', '#ffe27a', '#c79bff'], SPOTS = [[0.24, 0.3], [0.7, 0.2], [0.5, 0.56], [0.18, 0.76], [0.8, 0.74]] as const
 const AZ = (CAMERA.azimuth * Math.PI) / 180, EL = (CAMERA.elevation * Math.PI) / 180
 
 /** 絵にする塊。相手の端末から届いた盤面も、手元の盤面も同じ形で渡す */
@@ -35,9 +37,11 @@ export function picture(canvas: HTMLCanvasElement, lumps: readonly Lump[]): void
     if (grid.has(cellKey(add(p, n)))) continue
     const o: V3 = [p[0] + n[0], p[1] + n[1], p[2] + n[2]], q = [o, add(o, u), add(add(o, u), v), add(o, v)]
     line(q, true)
-    c.fillStyle = BUTTON[lumps[id]!.color] ?? MILK; c.fill()
-    if (shade) { c.globalAlpha = shade; c.fillStyle = INK; c.fill(); c.globalAlpha = 1 }
-    c.strokeStyle = 'rgba(58, 40, 86, .45)'; c.lineWidth = Math.max(0.8, k * 0.07)
+    const own = BUTTON[lumps[id]!.color]
+    c.fillStyle = own ?? JUNK; c.fill()
+    if (!own) SPOTS.forEach(([a, b], i) => { const [x, y] = at(...add(add(o, u, a), v, b)); c.fillStyle = SPECKS[(i + p[0] + p[1] * 2 + p[2] * 3) % SPECKS.length]!; c.beginPath(); c.arc(x, y, Math.max(0.7, k * 0.075), 0, 7); c.fill() })
+    if (shade) { line(q, true); c.globalAlpha = shade; c.fillStyle = INK; c.fill(); c.globalAlpha = 1 }
+    c.strokeStyle = own ? 'rgba(58, 40, 86, .45)' : 'rgba(214, 200, 240, .75)'; c.lineWidth = Math.max(0.8, k * 0.07)
     const edge = [[v, -1, 0, 1], [u, 1, 1, 2], [v, 1, 2, 3], [u, -1, 3, 0]] as const
     for (const [d, s, a, b] of edge) { const m = add(p, d, s); if (grid.get(cellKey(m)) !== id || grid.has(cellKey(add(m, n)))) { line([q[a]!, q[b]!]); c.stroke() } }
   }

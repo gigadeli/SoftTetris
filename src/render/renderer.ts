@@ -5,21 +5,22 @@ import { Bonds } from '../physics/bonds'
 import type { Contact } from '../physics/world'
 import { buildSurface, field, ISO, type Surface } from '../physics/shape'
 import { Skin } from '../physics/skin'
-import { CAMERA, FUSE, JELLIES, LOOK, MELT, NEXT, QUALITY, PHYS, RULES, type Quality, type QualityName } from '../tuning'
+import { BATTLE, CAMERA, FUSE, GLITTER, JELLIES, LOOK, MELT, NEXT, QUALITY, PHYS, RULES, type Quality, type QualityName } from '../tuning'
 import { Blend } from './blend'
 import { CameraRig } from './camera'
 import { Dents } from './dents'
+import { unbend } from './glitter'
 import * as G from './glsl'
 import { density, Draft, FILM_END, lathe, level, Melt, settling, drying, softness, staining, type Plan, type Pose, type MeltMesh, type Pour } from './melt'
 import { LEVELS, Residue, type PoolMesh } from './residue'
-import type { Field } from './liquid'
+import { ease, type Field } from './liquid'
 import { draw, strands } from './thread'
 import { Weld } from './weld'
 
 /** 画素に書く番号は8ビットなので、これが上限 */
 const MAX_BLOBS = 256
 /** 塊ごとの値を並べる段数。中身は SHADE_FRAG の uBlobs にある */
-const ROWS = 5
+const ROWS = 8
 /** 空いた時間に進める仕事。まだ続きがあれば true を返し、もう一度呼ばれる */
 export type Job = () => boolean | void
 /** 液の粒の動きを先に計算するときの分け方。一つが長いと、残りの用意が溶け始めに間に合わない */
@@ -45,9 +46,11 @@ type View = {
   weld: Weld | null
   /** 張り終えたつなぎ目の組み合わせ */
   bound: string
+  /** ラメの板だけが持つ、元の形へ戻す行列 */
+  flat: Float64Array<ArrayBuffer> | null
 }
 /** 溶けている断片ひとつ。ふつうの塊と同じ深度・光の描画に、別の形で加わる */
-type Puddle = { mesh: THREE.Mesh; slot: number; id: number; data: MeltMesh; sheet: Melt['sheets'][number]; fade: number; film: boolean; bubbles: View['bubbles'] | null }
+type Puddle = { mesh: THREE.Mesh; slot: number; id: number; data: MeltMesh; sheet: Melt['sheets'][number]; fade: number; film: boolean; bubbles: View['bubbles'] | null; flat: Float64Array<ArrayBuffer> | null }
 type Flow = { melt: Melt; parts: Puddle[]; shown: number }
 /** 残液の一枚。高さごとに一つで、入れ物は使い回す */
 type Pool = { mesh: THREE.Mesh; slot: number; data: PoolMesh; y: number }
@@ -176,7 +179,7 @@ export class JellyRenderer {
       light: make(G.LIGHTMAP_VERT, G.LIGHTMAP_FRAG, { uAbsorb: u(new THREE.Vector3()), uFade: u(1), uSink: u(0), uSpan: u(1), uDense: u(1), uStain: u(1), uPool: u(this.poolTex), ...rim() }, {
         side: THREE.DoubleSide, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
       }),
-      shade: make(G.FULLSCREEN_VERT, G.SHADE_FRAG, { uFront: u(null), uBack: u(null), uBehind: u(null), uFrontN: u(null), uBackN: u(null), uBehindN: u(null), uNext: u(0), uTop: u(0), uBlobs: u(this.blobTex), uPool: u(this.poolTex), uMixA: u(this.blend.absorb), uMixS: u(this.blend.scatter), uMarch: u(5), uLightSteps: u(4), uTouch: u(0) }, { blending: THREE.NoBlending }),
+      shade: make(G.FULLSCREEN_VERT, G.SHADE_FRAG, { uFront: u(null), uBack: u(null), uBehind: u(null), uFrontN: u(null), uBackN: u(null), uBehindN: u(null), uNext: u(0), uTop: u(0), uBlobs: u(this.blobTex), uPool: u(this.poolTex), uMixA: u(this.blend.absorb), uMixS: u(this.blend.scatter), uMarch: u(5), uLightSteps: u(4), uTouch: u(0), uFlakes: u(0), uFine: u(0) }, { blending: THREE.NoBlending }),
       bubble: make(G.BUBBLE_VERT, G.BUBBLE_FRAG, { uFront: u(null) }, over),
       glass: make(G.CASE_VERT, G.CASE_FRAG, { uFrontSide: u(0), uFront: u(null), uEye: u(new THREE.Vector2()), uTop: u(6.15), uBehind: u(null) }, { ...over, side: THREE.DoubleSide }),
       guide: make(G.GUIDE_VERT, G.GUIDE_FRAG, { uFront: u(null), uDigits: u(digitTexture()), uTint: u(new THREE.Vector3(1, 1, 1)), uTime: u(0), uShow: u(0), uValid: u(1) }, { ...over, side: THREE.DoubleSide }),
@@ -224,6 +227,7 @@ export class JellyRenderer {
     this.common.uLightMap!.value = this.rtLight.texture
     this.mat.shade.uniforms.uMarch!.value = this.quality.march
     this.mat.shade.uniforms.uLightSteps!.value = this.quality.lightSteps
+    this.mat.shade.uniforms.uFlakes!.value = this.quality.flakes; this.mat.shade.uniforms.uFine!.value = this.quality.fine ? 1 : 0
     this.fitPool()
     for (const m of [this.mat.gbuf, this.mat.gback]) m.uniforms.uSeek!.value = this.quality.seek
     this.poolKey = ''
@@ -379,7 +383,7 @@ export class JellyRenderer {
     mesh.frustumCulled = false
     const view: View = {
       body, slot, mesh, skin, surf, pos, nor, fresh: true, morph: parentCells ? 0 : 1, still: false, fade: 1, aim: 1, press: body.press, sunk: landed(body),
-      bubbles: makeBubbles(body, slot), weld: null, mixed: false, bound: '',
+      bubbles: makeBubbles(body, slot), weld: null, mixed: false, bound: '', flat: body.color === BATTLE.color ? new Float64Array(12) : null,
     }
     mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, body.color, view.sunk, view.fade, 1)
     this.jelly.add(mesh)
@@ -470,7 +474,7 @@ export class JellyRenderer {
       geo.setAttribute('rest', new THREE.BufferAttribute(data.rest, 3))
       if (data.raw) { geo.setAttribute('raw', new THREE.BufferAttribute(data.raw, 3)); geo.setAttribute('seam', new THREE.BufferAttribute(data.seam!, 3)) }
       geo.setIndex(new THREE.BufferAttribute(data.index, 1))
-      const mesh = new THREE.Mesh(geo, this.mat.gbuf), part: Puddle = { mesh, slot, id: slot, data, sheet, fade: 1, film: data === film, bubbles: data === film && this.quality.bubbles ? makeBubbles(data.body, slot) : null }
+      const mesh = new THREE.Mesh(geo, this.mat.gbuf), part: Puddle = { mesh, slot, id: slot, data, sheet, fade: 1, film: data === film, bubbles: data === film && this.quality.bubbles ? makeBubbles(data.body, slot) : null, flat: data === film && data.body.color === BATTLE.color ? unbend(data.body.X, data.body.x) : null }
       mesh.frustumCulled = false
       mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, part.id, data.body.color, 1, part.fade, part.film ? density(melt.tick) : MELT.dropDense, part.film ? [part.sheet!.y0, softness(melt.tick), drying(melt.tick), settling(melt.tick), staining(melt.tick)] : undefined)
       this.jelly.add(mesh)
@@ -519,6 +523,7 @@ export class JellyRenderer {
       d[q + MAX_BLOBS * 4 + 3] = p.film && settling(t) > 0 ? sheet.y0 + 1 + 0.999 * staining(t) : 0
       // 溶けて低くなった分だけ縦に伸ばして、消えた瞬間の混ざった色を引き続き読む
       if (p.film) { const k = 1 / level(t), m = (MAX_BLOBS * 3 + p.slot) * 4; d[m] = d[m + 2] = 0; d[m + 1] = sheet.y0 * (k - 1); d[m + 3] = staining(t) < 1 ? k : 0 }
+      if (p.flat) this.sprinkle(p.slot, 1 - ease(GLITTER.gone[0], GLITTER.gone[1], t), p.flat, 1 / level(t), sheet.y0)
       if (!this.quality.bubbles || t > 26 || !p.bubbles) continue
       // 気泡は液面へ昇り、一つずつ、少しふくらんで消える
       const { idx, w, size } = p.bubbles
@@ -693,17 +698,24 @@ export class JellyRenderer {
   }
 
   /** hint は、マウスで狙っているだけの列の、控えめな予告 */
-  setGuide(cells: readonly GuideCell[], heights: readonly { x: number; z: number; y: number; h: number; a: number }[], angle: number, marks: readonly GuideMark[] = [], hint: readonly GuideCell[] = []): void {
+  setGuide(cells: readonly GuideCell[], heights: readonly { x: number; z: number; y: number; h: number; a: number; dark?: boolean }[], angle: number, marks: readonly GuideMark[] = [], hint: readonly GuideCell[] = []): void {
     const P = this.guideGeo.getAttribute('iPos') as THREE.InstancedBufferAttribute
     const E = this.guideGeo.getAttribute('iEdge') as THREE.InstancedBufferAttribute
     const I = this.guideGeo.getAttribute('iInfo') as THREE.InstancedBufferAttribute
     let n = 0
-    for (const h of heights) { P.setXYZ(n, h.x, h.y + 0.03, h.z); E.setXYZW(n, 0, 0, 0, 0); I.setXYZW(n, 1, h.h, h.a, angle); n++ }
+    for (const h of heights) { P.setXYZ(n, h.x, h.y + 0.03, h.z); E.setXYZW(n, h.dark ? 1 : 0, 0, 0, 0); I.setXYZW(n, 1, h.h, h.dark ? Math.min(1, h.a * 1.4) : h.a, angle); n++ }
     for (const c of hint) { P.setXYZ(n, c.pos[0], c.pos[1] + 0.033, c.pos[2]); E.setXYZW(n, ...c.edges); I.setXYZW(n, 0, 1, 1, 0); n++ }
     for (const c of cells) { P.setXYZ(n, c.pos[0], c.pos[1] + 0.035, c.pos[2]); E.setXYZW(n, ...c.edges); I.setXYZW(n, 0, 0, 1, 0); n++ }
     for (const m of marks) { P.setXYZ(n, ...m.pos); E.setXYZW(n, ...m.edges); I.setXYZW(n, m.kind, m.size[0], m.size[1], 0); n++ }
     this.guideGeo.instanceCount = n
     P.needsUpdate = E.needsUpdate = I.needsUpdate = true
+  }
+
+  /** ラメの濃さと、元の形へ戻す行列を渡す。溶けて低くなった分は、縦に k 倍して消えた瞬間の高さで読む */
+  private sprinkle(slot: number, amount: number, m: Float64Array, k = 1, y0 = 0): void {
+    const d = this.blobData
+    d[(MAX_BLOBS * 4 + slot) * 4] = amount
+    for (let r = 0; r < 3; r++) { const o = (MAX_BLOBS * (5 + r) + slot) * 4, y = m[r * 4 + 1]!; d[o] = m[r * 4]!; d[o + 1] = y * k; d[o + 2] = m[r * 4 + 2]!; d[o + 3] = m[r * 4 + 3]! - y * y0 * (k - 1) }
   }
 
   private syncBlobs(dt: number, alpha: number): void {
@@ -728,6 +740,7 @@ export class JellyRenderer {
           this.volDirty = true
         }
       }
+      if (v.flat && !v.still) this.sprinkle(v.slot, 1, unbend(body.X, body.x, body.tick0, body.asleep ? 1 : alpha, v.flat))
       v.still = body.asleep && v.morph >= 1
       const j = JELLIES[body.color % JELLIES.length]!, o = v.slot * 4, d = this.blobData, q = MAX_BLOBS * 4 + o
       v.press += (body.press - v.press) * (1 - Math.exp(-dt * 40))

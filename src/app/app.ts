@@ -1,10 +1,10 @@
 import { JellyAudio } from '../audio/engine'
 import { Game, type Duel, type GameEvent } from '../game/game'
 import { SHAPES } from '../game/shapes'
-import { WIDE, type Axis, type Wide } from '../game/types'
+import { cellKey, WIDE, type Axis, type Wide } from '../game/types'
 import type { Contact } from '../physics/world'
 import { JellyRenderer } from '../render/renderer'
-import { CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
+import { BATTLE, CAMERA, JELLIES, PHYS, QUALITY, type QualityName } from '../tuning'
 import { landingsAhead, meltAhead, murmuring, sounding } from './ahead'
 import { Grip, reach, type Point } from './grip'
 import { ICONS } from './icons'
@@ -666,7 +666,8 @@ export class App {
     const c = t ? JELLIES[p.color]!.scatter : ([0.45, 0.38, 0.5] as const)
     v.guideTint.setRGB(c[0] * 0.9 + 0.05, c[1] * 0.9 + 0.05, c[2] * 0.9 + 0.05)
     const under = new Set(cells.map(q => `${q[0]},${q[2]}`))
-    const nums = h.flatMap((row, z) => row.map((y, x) => ({ x, z, y, h: y, a: under.has(`${x},${z}`) || y === 0 ? 0 : rig.top ? 0.7 : 0.34 }))).filter(n => n.a > 0)
+    const black = new Set([...g.board.blobs.values()].flatMap(b => (b.color === BATTLE.color ? b.cells.map(cellKey) : [])))
+    const nums = h.flatMap((row, z) => row.map((y, x) => ({ x, z, y, h: y, dark: black.has(cellKey([x, y - 1, z])), a: under.has(`${x},${z}`) || y === 0 ? 0 : rig.top ? 0.7 : 0.34 }))).filter(n => n.a > 0)
     v.setGuide(guideCells(cells), nums, rig.top ? rig.aimAzimuth - (CAMERA.azimuth * Math.PI) / 180 : rig.aimAzimuth,
       seen ? guideMarks(cells, rig.aimAzimuth, rig.top) : [], hover ? guideCells(g.target({ ...p, ...hover })?.cells ?? []) : [])
     if (t) this.unsay(HIGH); else this.say(HIGH, Infinity)
