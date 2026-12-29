@@ -10,6 +10,7 @@
 | `npm test` | 規則と物理の試験。ブラウザは不要 |
 | `npm run e2e` | 画面を通した検査 |
 | `npm run room` | 対戦の部屋。先に `npm run build` が要る |
+| `npm run wasm` | `src/physics/solve.rs` を `solve.wasm` に作り直す。Rustが要る。直したときだけ |
 | `npm run deploy` | 組み立てて公開する |
 
 ## 画面を通した検査
@@ -53,7 +54,10 @@ Chrome が要ります。1組だけなら、環境変数 `ONLY` に組の名前�
 - 着地の音は、約0.2秒前に物理の先読みで決めます。描画の間隔で変えてはいけません。
 
 **箱の広さ**
-- 候補は `src/game/types.ts` の `WIDES` です。足すときは `index.html` の `#wide` も合わせます。
+- 候補は `src/game/types.ts` の `WIDES` です。足すときは `index.html` の `#wide`、`BATTLE` の `plate` と `matchSec`、`src/net/talk.ts` の `oldest` も合わせます。
+
+**物理の速い計算**
+- `src/physics/solve.rs` は `World.substep` と同じ式を、同じ順で解きます。片方を直したらもう片方も直し、`npm run wasm` と `npm test` を通します。結果は末尾の桁まで一致します。
 
 **対戦**
 - 盤面は各端末が進めます。部屋が決めるのは、並びの種、時間、勝ち負けだけです。

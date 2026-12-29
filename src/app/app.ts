@@ -643,7 +643,7 @@ export class App {
     }
     if (this.screen === 'game') this.arena?.frame(running ? Math.min(raw, 0.25) : 0)
     this.audio.bgm.follow(this.music())
-    this.stage.prewarm()
+    this.stage.prewarm(this.frameSec)
     this.guides()
     this.preview()
     // 視点はいつでも動く。くぼみや濃さの変化は遊びの時計に合わせ、一時停止で一緒に止める。
@@ -673,6 +673,8 @@ export class App {
     this.layout()
   }
 
+  /** 狙いを最後に変えた時刻。下ごしらえを頼んだら0 */
+  private aimedAt = 0
   private guides(): void {
     const g = this.game, v = this.view, rig = v.rig
     const p = this.screen === 'game' && g.phase === 'hold' ? g.piece : null
@@ -687,8 +689,15 @@ export class App {
     if (this.mouse) this.cursor()
     const seen = this.grip.touch && this.grip.mode === 'piece', hover = this.hover && (this.hover.x !== p.x || this.hover.z !== p.z) ? this.hover : null
     const key = `${p.id},${p.x},${p.z},${p.mat.join('')},${rig.turn},${rig.top}`, all = `${key},${seen},${hover ? `${hover.x}/${hover.z}` : ''}`
-    if (all === this.guideKey) return
-    this.guideKey = all
+    if (all === this.guideKey) {
+      // 狙いが定まったら、そこで消える層の下ごしらえを、構えている間に始める
+      if (!this.aimedAt || performance.now() - this.aimedAt < 250) return
+      this.aimedAt = 0
+      const t = g.target(p)
+      if (t) this.stage.aim(g, { id: p.id, color: p.color, cells: [...t.cells] })
+      return
+    }
+    this.guideKey = all; this.aimedAt = performance.now()
     this.cursor()
     const t = g.target(p)
     const h = g.board.heights()

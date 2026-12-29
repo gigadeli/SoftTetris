@@ -28,7 +28,7 @@ describe('引っ越す前の住所からの引き継ぎ', () => {
   })
   it.each(['{', '[]', 'null', '7', '"文字"'])('読めない中身(%s)では、何も書かない', text => { expect(adopt(carry(text), OLD)).toBe('failed'); expect(box.size).toBe(0) })
   it('%の並びが壊れていても止まらない', () => { expect(adopt('#carry=%E3%81', OLD)).toBe('failed'); expect(box.size).toBe(0) })
-  it('壊れた値は、読むときと同じに直してから移す', () => { adopt(carry({ bestScore: -5, volume: 9, wide: 7, quality: 'x', bestChain: 2.8 }), OLD); expect(load()).toMatchObject({ bestScore: 0, volume: 1, wide: 4, quality: 'auto', bestChain: 2 }) })
+  it('壊れた値は、読むときと同じに直してから移す', () => { adopt(carry({ bestScore: -5, volume: 9, wide: 9, quality: 'x', bestChain: 2.8 }), OLD); expect(load()).toMatchObject({ bestScore: 0, volume: 1, wide: 4, quality: 'auto', bestChain: 2 }) })
   it('ふつうに開いたときは、何もしない', () => { for (const h of ['', '#', '#ほか']) expect(adopt(h, OLD)).toBe('none'); expect(box.size).toBe(0) })
   it('保存できない端末でも止まらない', () => { vi.stubGlobal('localStorage', { getItem() { throw new Error() }, setItem() { throw new Error() } }); expect(adopt(carry({ bestScore: 5 }), OLD)).toBe('failed'); expect(adopt(carry({ bestScore: 5 }), '')).toBe('ask'); expect(adopt(carry({ bestScore: 5 }), '', true)).toBe('failed') })
 })

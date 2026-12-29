@@ -494,7 +494,8 @@ async function wide() {
   const m0 = await flip(2), m1 = await flip(8); ok('選び替えを繰り返しても、描画の素材が増えない', m1[0] <= m0[0] && m1[1] <= m0[1], JSON.stringify([m0, m1]))
   await p.context().close()
   // 検証場の固定例は、最初の画面で5×5を選んだあとでも4×4の箱で始まる
-  const l = await open({ viewport: { width: 1440, height: 900 } }, '?lab'); await l.evaluate(() => window.toron.show('start')); await l.click('#wide label:has([value="5"])'); await l.waitForTimeout(300)
+  const l = await open({ viewport: { width: 1440, height: 900 } }, '?lab'); await l.evaluate(() => window.toron.show('start')); await l.evaluate(() => document.querySelector('#wide [value="5"]').click());   // 検証場の操作盤が上に重なる
+  await l.waitForTimeout(300)
   const seen = [await state(l)], gap = () => l.evaluate(() => { let hi = 0; for (const b of window.toron.stage.world.bodies.values()) for (const c of b.restCells()) hi = Math.max(hi, c[0]); return window.toron.view.common.uWide.value - 1 - hi })
   await l.click('#ltoy'); seen.push(await state(l)); await l.evaluate(() => { window.toron.toy.setup('corner') }); const wall = await gap()
   await l.selectOption('#lknead', 'pair'); await l.waitForTimeout(200); seen.push(await state(l)); await l.click('#ltoy'); await l.waitForTimeout(200); seen.push(await state(l))
@@ -508,6 +509,39 @@ async function wide() {
   }
   ok('電話でも5×5を選べて、画質を替えたあとも消せる', await q.evaluate(() => window.toron.game.cleared === 2 && window.toron.view.common.uWide.value === 5))
   await q.context().close()
+}
+
+/** 6×6と7×7。箱いっぱいに広がって消え、速い計算が動き、画面から出ない */
+async function wider() {
+  const one = async ([n, w, h, touch]) => {
+    const name = `${n}×${n} (${w}×${h})`, p = await open({ viewport: { width: w, height: h }, ...(touch ? { isMobile: true, hasTouch: true } : {}) })
+    await p.click(`#wide label:has([value="${n}"])`); await p.waitForTimeout(200)
+    const fits = await p.evaluate(() => { const b = [...document.querySelectorAll('#wide label, #play, #versus')].map(e => e.getBoundingClientRect()); return b.every((r, i) => r.width > 30 && r.height > 30 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && b.every((q, k) => k === i || Math.min(r.right, q.right) - Math.max(r.left, q.left) < 1 || Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) < 1)) })
+    ok(`${name}: 四つの広さが重ならずに並ぶ`, fits)
+    await p.click('#play'); await hold(p)
+    // どの向きでも、箱の床と天井が画面に収まる
+    const out = []
+    for (let i = 0; i < 4; i++) { await p.waitForTimeout(900); out.push(await p.evaluate(n => { const r = window.toron.view.rig.cam, v = r.position.clone(); let m = 0; for (const x of [0, n]) for (const y of [0, 6]) for (const z of [0, n]) { v.set(x, y, z).project(r); m = Math.max(m, Math.abs(v.x), Math.abs(v.y)) } return +m.toFixed(3) }, n)); await p.click('[data-do=right]') }
+    ok(`${name}: 四つの向きのどれでも、箱が画面に収まる`, out.every(v => v <= 1), out.join(' '))
+    await p.evaluate(n => {
+      const t = window.toron, g = t.game; t.stage.reset(); g.board.blobs.clear(); g.piece = null
+      for (let c = 0; c < n * n - 1; c++) { const b = g.board.add([[c % n, 0, Math.floor(c / n)]], c % 6); t.stage.place(b.id, b.cells, b.color) }
+      g.hold('bar', 0, { mat: [0, -1, 0, 1, 0, 0, 0, 0, 1], x: n - 1, z: n - 1 })
+    }, n); await p.waitForTimeout(300); await p.click('[data-do=drop]')
+    await p.waitForFunction(() => window.toron.view.pools.size > 0, null, { timeout: 12000 })
+    const span = await p.evaluate(() => { const v = window.toron.view; let hi = 0; for (const q of v.pools.values()) for (let i = 0; i < q.data.verts * 3; i += 3) hi = Math.max(hi, q.data.pos[i], q.data.pos[i + 2]); return +hi.toFixed(2) })
+    await hold(p); const s = await p.evaluate(n => { const s = JSON.parse(localStorage.getItem('toron.v1')); return [s[`bestScore${n}`], s.bestScore, s.wide, window.toron.game.cleared] }, n)
+    ok(`${name}: ${n * n}マスで消え、残液が端まで広がり、その広さの記録だけが上がる`, span > n - 0.6 && span < n + 0.03 && s.join() === `110,0,${n},1`, JSON.stringify([span, s]))
+    ok(`${name}: 速い計算が動いている`, await p.evaluate(async () => { const m = performance.getEntriesByType('resource').map(e => e.name).find(u => /solve\.ts/.test(u)); return (await import(m)).solver.on }))
+    await p.context().close()
+  }
+  const list = [[6, 1280, 800, 0], [7, 1280, 800, 0], [6, 844, 390, 1], [7, 390, 844, 1], [7, 360, 640, 1]]
+  await Promise.all([0, 1].map(async () => { for (let v; (v = list.shift());) await one(v) }))
+  // 速い計算を読み込めない端末でも、同じように遊べる
+  let stopped = 0
+  const p = await open({ viewport: { width: 1280, height: 800 } }), q = await p.context().newPage(); await q.route('**/solve.wasm*', r => { if (r.request().resourceType() !== 'fetch') return r.continue(); stopped++; return r.abort() }); await q.goto('http://localhost:5178/'); await q.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 })
+  await q.click('#wide label:has([value="6"])'); await q.click('#play'); await hold(q); await q.keyboard.press('Space'); await q.waitForFunction(() => window.toron.game.score === 10 && window.toron.game.phase === 'hold', null, { timeout: 12000 })
+  ok('速い計算を読み込めなくても、ふつうの計算で遊べる', stopped === 1); await p.context().close()
 }
 
 /** 箱の壁の濃さ */
@@ -1277,10 +1311,10 @@ async function facing() {
 /** 次に出てくるゼリーの表示 */
 async function next() {
   const near = (a, b, d) => a.every((v, i) => Math.abs(v - b[i]) <= d)
-  for (const [w, h, touch, wide] of [[1440, 900, 0, 5], [700, 560, 0, 4], [390, 844, 1, 5], [844, 390, 1, 4], [360, 640, 1, 4]]) {
-    const name = `${w}×${h}`, p = await open({ viewport: { width: w, height: h }, ...(touch ? { isMobile: true, hasTouch: true } : {}) })
+  for (const [w, h, touch, wide] of [[1440, 900, 0, 5], [700, 560, 0, 4], [390, 844, 1, 5], [844, 390, 1, 4], [360, 640, 1, 4], [1280, 800, 0, 7], [390, 844, 1, 7]]) {
+    const name = `${w}×${h}${wide > 5 ? ` 箱${wide}` : ''}`, p = await open({ viewport: { width: w, height: h }, ...(touch ? { isMobile: true, hasTouch: true } : {}) })
     ok(`${name}: 最初の画面には出ない`, !(await p.isVisible('#next')) && await p.evaluate(() => window.toron.view.nextSize === 0))
-    if (wide === 5) await p.click('#wide label:has([value="5"])')
+    if (wide > 4) await p.click(`#wide label:has([value="${wide}"])`)
     await p.click('#play'); await hold(p); await p.evaluate(() => { document.getElementById('score').textContent = '12,340'; const [b, a] = document.getElementById('gain').children; b.textContent = '+1,800'; a.textContent = '2れんさ 3面同時' }); await p.waitForTimeout(700)
     // 描いたゼリーの、画面での範囲と形の番号。箱の回転や真上の視点でも、枠から出ず、ほかの物に隠れない
     const look = () => p.evaluate(() => {
@@ -1556,7 +1590,7 @@ async function rooms() {
   for (const [w, h, touch] of [[1440, 900, 0], [700, 560, 0], [390, 844, 1], [360, 640, 1], [844, 390, 1]]) {
     const opt = touch ? phone(w, h) : { viewport: { width: w, height: h } }, [p, q] = await Promise.all([open(opt), open(PC)]), out = [], see = async (n, list) => { await p.waitForTimeout(350); for (const v of await clash(p, list)) out.push(`${n}: ${v}`) }
     await see('最初', ['#start h1 svg', '#wide', '#play', '#versus']); await p.click('#versus'); await see('入口', ['#lobby h2', '#lobby fieldset:nth-of-type(1)', '#lobby fieldset:nth-of-type(2)', '#make', '#join', '#lobby .note', '#lobby .back']); await p.click('#lobby .back')
-    const room = await make(p); await see('待ち', ['#room .kind', '#room .number', '#invite', '#room .note', '#room .back']); await q.goto(`http://localhost:5178/?room=${room}`); await seen(q, '#ready'); await seen(p, '#ready'); await see('部屋', ['#room .kind', '#room .number', '#ready', '#room .back']); await p.click('#ready'); await q.click('#ready')
+    const room = await make(p, w === 1440 || w === 360 || w === 844 ? '7' : '4'); await see('待ち', ['#room .kind', '#room .number', '#invite', '#room .note', '#room .back']); await q.goto(`http://localhost:5178/?room=${room}`); await seen(q, '#ready'); await seen(p, '#ready'); await see('部屋', ['#room .kind', '#room .number', '#ready', '#room .back']); await p.click('#ready'); await q.click('#ready')
     await playing(p, 1); await p.evaluate(() => { document.getElementById('score').textContent = '12,340'; window.toron.game.receive(7) }); await see('試合', ['#score', '#clock b', '#clock .due', '#next', '#rival canvas', '#rival b', '.tools', '#dock', '#say'])
     await p.evaluate(() => window.toron.setPaused(true)); await see('設定', ['#resume', '.settings', '#quit']); await q.keyboard.press('Escape'); await q.click('#quit'); await seen(p, '#over'); await see('結果', ['#over h2', '#rscore', '#rbest', '#rtotal', '#again', '#exit'])
     ok(`${w}×${h}: 対戦のどの画面も、重ならず収まる`, !out.length, out.join(' ')); await p.context().close(); await q.context().close()
@@ -1564,9 +1598,9 @@ async function rooms() {
 }
 
 // 全部を一度に描くと音の時刻が乱れるので、組に分けて順に流す。ONLY=touch のように一つだけも選べる
-const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, battle, facing, next, rooms, comeback, carry, bgm, bgmArena, bgmEdges, bgmSettings, bgmRooms, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
+const all = { entry, desktop, moveSilent, mouse, touch, residue, fixtures, toy, noShow, melt, half, fallback, pauses, interrupted, frozen, refocus, mix, idle, score, tabs, wall, wide, wider, battle, facing, next, rooms, comeback, carry, bgm, bgmArena, bgmEdges, bgmSettings, bgmRooms, twiceMouse, twicePhone, twiceWide, twiceNarrow }, only = process.env.ONLY
 const done = []
-for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['battle'], ['facing', 'next', 'carry'], ['rooms'], ['comeback'], ['bgm', 'bgmArena'], ['bgmEdges', 'bgmSettings'], ['bgmRooms'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
+for (const set of only ? [[only]] : [['desktop', 'moveSilent', 'entry'], ['mouse', 'touch'], ['fixtures', 'toy', 'noShow'], ['residue'], ['melt', 'fallback', 'frozen'], ['pauses'], ['interrupted'], ['refocus'], ['mix'], ['idle'], ['half'], ['score', 'tabs', 'wall'], ['wide'], ['wider'], ['battle'], ['facing', 'next', 'carry'], ['rooms'], ['comeback'], ['bgm', 'bgmArena'], ['bgmEdges', 'bgmSettings'], ['bgmRooms'], ['twiceMouse', 'twicePhone'], ['twiceWide', 'twiceNarrow']]) {
   done.push(...await Promise.allSettled(set.map(n => all[n]())))
   // 終わった組の画面が裏で描き続けると、次の組の間隔が延びて時刻の検査が乱れる
   const left = browser.contexts(); if (process.env.VERBOSE) console.log(`      閉じ残し ${left.length}`)

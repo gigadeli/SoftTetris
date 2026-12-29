@@ -132,9 +132,10 @@ class Lattice {
   cu = 0; cv = 0; cw = 0
   /** ローカル座標を含む(外なら最寄りの)小立方体の8粒子と重み。外側は線形に延長する。 */
   embed(x: number, y: number, z: number, idx: Int32Array, w: Float64Array, at: number): void {
-    let best = this.cells[0]!, bd = Infinity
-    for (const c of this.cells) {
-      const dx = Math.max(c[0] - x, x - c[0] - 1, 0), dy = Math.max(c[1] - y, y - c[1] - 1, 0), dz = Math.max(c[2] - z, z - c[2] - 1, 0)
+    const { cells, nodeGrid, min, dim } = this
+    let best = cells[0]!, bd = Infinity
+    for (let n = 0; n < cells.length; n++) {
+      const c = cells[n]!, dx = Math.max(c[0] - x, x - c[0] - 1, 0), dy = Math.max(c[1] - y, y - c[1] - 1, 0), dz = Math.max(c[2] - z, z - c[2] - 1, 0)
       const d = dx * dx + dy * dy + dz * dz
       if (d < bd) { bd = d; best = c }
       if (d === 0) break
@@ -142,12 +143,12 @@ class Lattice {
     const fx = (x - best[0]) * S, fy = (y - best[1]) * S, fz = (z - best[2]) * S
     const i = Math.min(S - 1, Math.max(0, Math.floor(fx))), j = Math.min(S - 1, Math.max(0, Math.floor(fy))), k = Math.min(S - 1, Math.max(0, Math.floor(fz)))
     const u = (this.cu = fx - i), v = (this.cv = fy - j), t = (this.cw = fz - k)
-    const gi = (best[0] - this.min[0]) * S + i, gj = (best[1] - this.min[1]) * S + j, gk = (best[2] - this.min[2]) * S + k
-    for (let e = 0; e < 8; e++) {
-      const a = e & 1, b = (e >> 1) & 1, c = e >> 2
-      idx[at + e] = this.nodeGrid[this.gridIndex(gi + a, gj + b, gk + c)]!
-      w[at + e] = (a ? u : 1 - u) * (b ? v : 1 - v) * (c ? t : 1 - t)
-    }
+    const g = this.gridIndex((best[0] - min[0]) * S + i, (best[1] - min[1]) * S + j, (best[2] - min[2]) * S + k), dj = dim[2], di = dim[1] * dj
+    idx[at] = nodeGrid[g]!; idx[at + 1] = nodeGrid[g + di]!; idx[at + 2] = nodeGrid[g + dj]!; idx[at + 3] = nodeGrid[g + di + dj]!
+    idx[at + 4] = nodeGrid[g + 1]!; idx[at + 5] = nodeGrid[g + di + 1]!; idx[at + 6] = nodeGrid[g + dj + 1]!; idx[at + 7] = nodeGrid[g + di + dj + 1]!
+    const t0 = 1 - t, p0 = (1 - u) * (1 - v), p1 = u * (1 - v), p2 = (1 - u) * v, p3 = u * v
+    w[at] = p0 * t0; w[at + 1] = p1 * t0; w[at + 2] = p2 * t0; w[at + 3] = p3 * t0
+    w[at + 4] = p0 * t; w[at + 5] = p1 * t; w[at + 6] = p2 * t; w[at + 7] = p3 * t
   }
 
 }
@@ -292,14 +293,23 @@ export class SoftBody {
   /** 標本点と外接箱を現在の粒子から更新 */
   refresh(): void {
     const { sIdx, sW, sPos, sVel, x, v, aabb } = this
-    aabb[0] = aabb[1] = aabb[2] = Infinity; aabb[3] = aabb[4] = aabb[5] = -Infinity
-    for (let i = 0; i < this.sN; i++) for (let a = 0; a < 3; a++) {
-      let p = 0, u = 0
-      for (let e = i * 8; e < i * 8 + 8; e++) { const w = sW[e]!, j = sIdx[e]! * 3 + a; p += w * x[j]!; u += w * v[j]! }
-      sPos[i * 3 + a] = p; sVel[i * 3 + a] = u
-      if (p < aabb[a]!) aabb[a] = p
-      if (p > aabb[a + 3]!) aabb[a + 3] = p
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
+    for (let i = 0, e = 0, o = 0; i < this.sN; i++, o += 3) {
+      let px = 0, py = 0, pz = 0, ux = 0, uy = 0, uz = 0
+      for (const end = e + 8; e < end; e++) {
+        const w = sW[e]!, j = sIdx[e]! * 3
+        px += w * x[j]!; py += w * x[j + 1]!; pz += w * x[j + 2]!
+        ux += w * v[j]!; uy += w * v[j + 1]!; uz += w * v[j + 2]!
+      }
+      sPos[o] = px; sPos[o + 1] = py; sPos[o + 2] = pz; sVel[o] = ux; sVel[o + 1] = uy; sVel[o + 2] = uz
+      if (px < x0) x0 = px
+      if (px > x1) x1 = px
+      if (py < y0) y0 = py
+      if (py > y1) y1 = py
+      if (pz < z0) z0 = pz
+      if (pz > z1) z1 = pz
     }
+    aabb[0] = x0; aabb[1] = y0; aabb[2] = z0; aabb[3] = x1; aabb[4] = y1; aabb[5] = z1
   }
 
   enter(mode: BodyMode): void { this.mode = mode; this.t = 0; this.wake() }

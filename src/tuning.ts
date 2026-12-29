@@ -1,3 +1,5 @@
+import type { Wide } from './game/types'
+
 /**
  * 調整値はここだけに置く。長さはマス、時間は秒、質量は1マス=1。
  * 本番と検証場(?lab)で同じ値を使う。
@@ -38,12 +40,12 @@ export const SCORE = {
 
 /** 対戦。じゃまは平たい板で、消した点 ÷ 100 枚を送る */
 export const BATTLE = {
-  plate: { 4: [2, 2], 5: [3, 3] } as Record<number, readonly [number, number]>,
+  plate: { 4: [2, 2], 5: [3, 3], 6: [3, 4], 7: [4, 4] } as Record<Wide, readonly [number, number]>,
   /** 入らないときは、この順に小さくする */
-  smaller: [[3, 3], [2, 3], [2, 2], [1, 2], [1, 1]] as readonly (readonly [number, number])[],
+  smaller: [[4, 4], [3, 4], [3, 3], [2, 3], [2, 2], [1, 2], [1, 1]] as readonly (readonly [number, number])[],
   most: 3,                // 一度に落ちる枚数
   holdSec: 10,            // 一手の持ち時間
-  matchSec: { 4: 180, 5: 300 } as Record<number, number>,
+  matchSec: { 4: 180, 5: 300, 6: 420, 7: 600 } as Record<Wide, number>,
   from: 7.3, gap: 1.25,   // 板が落ち始める高さと、続く板との間 マス
   color: 6,               // JELLIES の番号。ピースには出ない
 }

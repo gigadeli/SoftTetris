@@ -31,10 +31,12 @@ export function share(b: Bond, w: { d: number; pos: number; neg: number }, u: nu
   const edge = h * (h > 0 ? w.pos : w.neg) * 1.25, d = Math.max(0.012, w.d)
   let q = smooth(-d, d, s - edge)
   if (!veins) return q
-  // 細い筋。a の色は b の奥へ、b の色は a の奥へ
-  const r = 0.5 + 0.5 * Math.cos(12.5 * (x * 0.86 - y * 0.62) + 2.6 * Math.sin(4.6 * s + p) + p * 3.1), thin = r ** 6
-  const far = s > 0 ? w.pos : w.neg, reach = far * 2 * (0.68 + 0.32 * Math.sin(4.1 * (x + y) + p * 1.1))
-  if (reach > 0.02) {
+  // 細い筋。a の色は b の奥へ、b の色は a の奥へ。筋の先より奥では、色は変わらない
+  const far = s > 0 ? w.pos : w.neg
+  if (far * 2 <= 0.02 || Math.abs(s) >= far * 2) return q
+  const reach = far * 2 * (0.68 + 0.32 * Math.sin(4.1 * (x + y) + p * 1.1))
+  if (reach > 0.02 && Math.abs(s) < reach) {
+    const r = 0.5 + 0.5 * Math.cos(12.5 * (x * 0.86 - y * 0.62) + 2.6 * Math.sin(4.6 * s + p) + p * 3.1), thin = r ** 6
     const k = 0.85 * thin * (1 - smooth(reach * 0.5, reach, Math.abs(s)))
     q = s > 0 ? q * (1 - k) : q + (1 - q) * k
   }

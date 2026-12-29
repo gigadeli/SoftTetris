@@ -144,8 +144,8 @@ export function contactSamples(cells: readonly V3[]): { p: V3; area: number }[] 
 
 /** 接触相手としての形。角丸ぶん縮めた箱の和までの距離から半径を引く。 */
 export class ContactShape {
-  /** [minx,miny,minz,maxx,maxy,maxz] の並び */
-  private boxes: Float32Array
+  /** 箱ごとに、中心と、中心から面までの長さ */
+  private boxes: Float64Array
   constructor(cells: readonly V3[]) {
     const has = new Set(cells.map(c => c.join()))
     const r = PHYS.cornerRadius + PHYS.inset
@@ -164,7 +164,9 @@ export class ContactShape {
         }
       }
     }
-    this.boxes = new Float32Array(b)
+    const f = new Float32Array(b)
+    this.boxes = new Float64Array(b.length)
+    for (let i = 0; i < b.length; i += 6) for (let a = i; a < i + 3; a++) this.boxes[a + 3] = f[a + 3]! - (this.boxes[a] = (f[a]! + f[a + 3]!) / 2)
   }
 
   /** out = [距離, 法線xyz]。内側は負。 */
@@ -172,9 +174,8 @@ export class ContactShape {
     const b = this.boxes
     let best = Infinity, nx = 0, ny = 1, nz = 0
     for (let i = 0; i < b.length; i += 6) {
-      const cx = (b[i]! + b[i + 3]!) / 2, cy = (b[i + 1]! + b[i + 4]!) / 2, cz = (b[i + 2]! + b[i + 5]!) / 2
-      const dx = x - cx, dy = y - cy, dz = z - cz
-      const qx = Math.abs(dx) - (b[i + 3]! - cx), qy = Math.abs(dy) - (b[i + 4]! - cy), qz = Math.abs(dz) - (b[i + 5]! - cz)
+      const dx = x - b[i]!, dy = y - b[i + 1]!, dz = z - b[i + 2]!
+      const qx = Math.abs(dx) - b[i + 3]!, qy = Math.abs(dy) - b[i + 4]!, qz = Math.abs(dz) - b[i + 5]!
       const m = Math.max(qx, qy, qz)
       let d: number, gx = 0, gy = 0, gz = 0
       if (m > 0) {

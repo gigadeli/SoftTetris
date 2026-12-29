@@ -1,7 +1,9 @@
-import type { Wide } from '../game/types'
+import { WIDES, type Wide } from '../game/types'
 
-/** やりとりの版。中身の形を変えたら上げる。開いたままの古いページを見分ける */
-export const VERSION = 1
+/** やりとりの版。中身の形を変えたら上げる。開いたままの古いページを見分ける。2 で 6×6 と 7×7 が入った */
+export const VERSION = 2
+/** その広さの部屋に入れる、いちばん古い版 */
+export const oldest = (wide: Wide): number => (wide > 5 ? 2 : 1)
 /** つながっているかを確かめる合図。部屋を起こさずに返る */
 export const PING = 'ping', PONG = 'pong'
 export type Rule = 'junk' | 'score'
@@ -35,8 +37,8 @@ export type Down =
 
 const LONGEST = 8192, MOST = 1e9
 const count = (v: unknown, most = MOST): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= most
-/** 5×5で、いちばん上まで積んだうえに板が乗っても収まる数 */
-const CELLS = 25 * 8
+/** いちばん広い箱で、上まで積んだうえに板が乗っても収まる数 */
+const CELLS = Math.max(...WIDES) ** 2 * 8
 const pileOk = (v: unknown): v is Pile => {
   if (!Array.isArray(v) || v.length > CELLS) return false
   let n = 0

@@ -1,6 +1,6 @@
 import type { App, Arena } from '../app/app'
 import type { Duel, GameEvent } from '../game/game'
-import { WIDE, type Wide } from '../game/types'
+import { WIDE, WIDES, type Wide } from '../game/types'
 import { Link } from '../net/link'
 import { pack, unpack, VERSION, type Down, type Rule, type Up } from '../net/talk'
 import { BATTLE } from '../tuning'
@@ -54,7 +54,7 @@ class Rooms implements Arena {
     const sheet = (id: string, label: string, html: string): HTMLElement => { const e = document.createElement('section'); e.id = id; e.className = 'sheet'; e.setAttribute('aria-label', label); e.innerHTML = html; document.body.append(e); return e }
     const pick = (name: string, label: string, items: [string, string][], on: string): string => `<fieldset class="pick"><legend class="sr">${label}</legend>${items.map(([v, t]) => `<label><input type="radio" name="${name}" value="${v}"${v === on ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>`
     this.lobby = sheet('lobby', '対戦', `<h2>対戦</h2>
-${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.wide))}${pick('rule', 'ルール', Object.entries(RULE), 'junk')}
+${pick('size', '箱の広さ', WIDES.map(n => [`${n}`, `${n}×${n}`]), String(app.saved.wide))}${pick('rule', 'ルール', Object.entries(RULE), 'junk')}
 <button id="make" class="drop">部屋を作る</button>
 <form id="join"><input name="room" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required placeholder="部屋番号" aria-label="部屋番号"><button>入る</button></form>
 <p class="note" role="status"></p>
@@ -208,7 +208,7 @@ ${pick('size', '箱の広さ', [['4', '4×4'], ['5', '5×5']], String(app.saved.
   }
   /** 新しい箱を用意する */
   private set(game: number, seed: number): void {
-    const { app } = this, { wide, rule } = this.room!, plate = BATTLE.plate[wide]!, junk = rule === 'junk'
+    const { app } = this, { wide, rule } = this.room!, plate = BATTLE.plate[wide], junk = rule === 'junk'
     this.match = game; this.over = false
     this.n = this.sent = this.got = this.quits = 0; this.changed = false; this.last = this.final = this.wants = null; this.rival = { score: 0, owed: 0 }
     app.stage.widen(wide as Wide)

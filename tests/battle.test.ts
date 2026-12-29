@@ -62,7 +62,7 @@ describe('じゃまの板', () => {
     expect(t.of('junk').map(e => e.plates.length)).toEqual([3]); expect(t.g.owed).toBe(1); expect(t.of('junked')).toHaveLength(1)
     t.drop(); expect(t.of('junk').map(e => e.plates.length)).toEqual([3, 1]); expect(t.g.owed).toBe(0)
   })
-  it.each([[4, [2, 2]], [5, [3, 3]]] as const)('%i×の箱では、板は水平のまま、重ならずに着く', (w, plate) => {
+  it.each([[4, [2, 2]], [5, [3, 3]], [6, [3, 4]], [7, [4, 4]]] as const)('%i×の箱では、板は水平のまま、重ならずに着く', (w, plate) => {
     setWide(w as Wide); expect(BATTLE.plate[w]).toEqual(plate)
     for (let seed = 1; seed < 25; seed++) {
       const t = rec(new Game(seed, { ...DUEL, plate })); t.run(() => t.g.phase === 'hold'); t.g.receive(3); t.drop()
@@ -97,7 +97,7 @@ describe('じゃまの板', () => {
     // 入らなかった2枚は残り、板が消した1面は、相手へ送らずにそのうちの1枚を打ち消す
     expect([last.g.owed, last.of('attack').length]).toEqual([1, 0])
   })
-  it.each([4, 5] as const)('受けた枚数は、いつでも、落ちた分・打ち消した分・残りの合計に等しい (%i)', wide => {
+  it.each([4, 5, 6, 7] as const)('受けた枚数は、いつでも、落ちた分・打ち消した分・残りの合計に等しい (%i)', wide => {
     setWide(wide)
     for (let seed = 1; seed <= 12; seed++) {
       const g = new Game(seed, DUEL), bot = new Bot(g, { think: 0.2, miss: 4 }, seed); let got = 0, put = 0, cut = 0
@@ -178,8 +178,8 @@ describe('勝ち負け', () => {
       expect(m.judge()).toMatchObject({ win: release ? 'mine' : null, out: null }); expect(mine.g.isStuck).toBe(false)
     }
   })
-  it('自動どうしの試合は、どちらの広さでも終わり、板の数が合う', () => {
-    for (const w of [4, 5] as Wide[]) for (const seed of [1, 2, 3]) {
+  it.each([4, 5, 6, 7] as Wide[])('自動どうしの試合は終わり、板の数が合う (%i)', w => {
+    for (const seed of [1, 2, 3]) {
       setWide(w)
       const duel = { ...DUEL, plate: BATTLE.plate[w]! }, g: Record<Side, Game> = { mine: new Game(seed, duel), theirs: new Game(seed, duel) }, m = new Match(g, 120, true), fell = { mine: 0, theirs: 0 }
       const bots = { mine: new Bot(g.mine, { think: 1, miss: 14 }, seed), theirs: new Bot(g.theirs, { think: 1, miss: 14 }, seed + 9) }

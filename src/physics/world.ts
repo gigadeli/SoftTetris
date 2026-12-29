@@ -2,6 +2,7 @@ import { slerpTo } from '../game/carry'
 import { WIDE, type BlobId, type V3 } from '../game/types'
 import { PHYS, RULES } from '../tuning'
 import type { SoftBody } from './body'
+import { solver } from './solve'
 
 const pairMass = (a: SoftBody, b: SoftBody): number => (a.totalMass * b.totalMass) / (a.totalMass + b.totalMass) * 1.6
 
@@ -36,7 +37,7 @@ const smooth = (a: number, b: number, t: number): number => {
 }
 
 /** 接触1点。相手が面なら ib は使わない。 */
-class ContactPool {
+export class ContactPool {
   n = 0
   cap = 512
   a: (SoftBody | null)[] = []
@@ -76,6 +77,7 @@ export class World {
   private ti = new Int32Array(8)
   private tw = new Float64Array(8)
   private F = new Float64Array(9)
+  private boxes = new Float64Array(0)
   /** 異常値を検出して復旧した回数 */
   faults = 0
 
@@ -144,7 +146,9 @@ export class World {
       live.push(b)
     }
     this.collect(live)
-    for (let s = 0; s < PHYS.substeps; s++) this.substep(live, s)
+    // 速い解が使える端末では任せる。どちらで解いても、結果は末尾の桁まで同じ
+    if (solver.on) solver.run(live, this.pool, this.h)
+    else for (let s = 0; s < PHYS.substeps; s++) this.substep(live, s)
     this.time += dt
     for (const b of live) this.check(b)
     this.track()
@@ -238,18 +242,24 @@ export class World {
     P.n = 0
     const all = [...this.bodies.values()]
     for (const b of live) if (b.mode !== 'held') this.planes(b)
-    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
-      const a = all[i]!, b = all[j]!
-      if ((a.asleep && b.asleep) || !a.collide || !b.collide || a.mode === 'held' || b.mode === 'held') continue
-      const m = 0.06
-      let hit = true
-      for (let k = 0; k < 3 && hit; k++) {
-        const r = Math.max(Math.abs(a.comV[k]!), Math.abs(b.comV[k]!)) / PHYS.hz * 1.5 + m
-        hit = a.aabb[k]! - r < b.aabb[k + 3]! && b.aabb[k]! - r < a.aabb[k + 3]!
+    // 外接箱と速さだけを詰めて並べ、離れた組を先に落とす
+    if (this.boxes.length < all.length * 9) this.boxes = new Float64Array(all.length * 18)
+    const B = this.boxes
+    all.forEach((b, i) => { B.set(b.aabb, i * 9); for (let k = 0; k < 3; k++) B[i * 9 + 6 + k] = Math.abs(b.comV[k]!) })
+    for (let i = 0; i < all.length; i++) {
+      const a = all[i]!, p = i * 9
+      if (!a.collide || a.mode === 'held') continue
+      next: for (let j = i + 1; j < all.length; j++) {
+        const q = j * 9
+        for (let k = 0; k < 3; k++) {
+          const r = Math.max(B[p + 6 + k]!, B[q + 6 + k]!) / PHYS.hz * 1.5 + 0.06
+          if (!(B[p + k]! - r < B[q + k + 3]! && B[q + k]! - r < B[p + k + 3]!)) continue next
+        }
+        const b = all[j]!
+        if ((a.asleep && b.asleep) || !b.collide || b.mode === 'held') continue
+        this.pairInto(a, b)
+        this.pairInto(b, a)
       }
-      if (!hit) continue
-      this.pairInto(a, b)
-      this.pairInto(b, a)
     }
     // 眠っている相手に勢いよく触れたら起こし、受け側も一緒に解く
     for (let c = 0; c < P.n; c++) {
@@ -266,11 +276,10 @@ export class World {
   }
 
   private planes(b: SoftBody): void {
-    const reach = 0.02
-    for (let i = 0; i < b.sN; i++) {
-      const x = b.sPos[i * 3]!, y = b.sPos[i * 3 + 1]!, z = b.sPos[i * 3 + 2]!
-      const vx = b.sVel[i * 3]!, vy = b.sVel[i * 3 + 1]!, vz = b.sVel[i * 3 + 2]!
-      const t = 1.5 / PHYS.hz
+    const reach = 0.02, t = 1.5 / PHYS.hz, { sPos, sVel, sN } = b
+    for (let i = 0; i < sN; i++) {
+      const x = sPos[i * 3]!, y = sPos[i * 3 + 1]!, z = sPos[i * 3 + 2]!
+      const vx = sVel[i * 3]!, vy = sVel[i * 3 + 1]!, vz = sVel[i * 3 + 2]!
       if (y + Math.min(0, vy) * t < reach) this.planeContact(b, i, 0, 1, 0, y, -vy, FLOOR)
       if (x + Math.min(0, vx) * t < reach) this.planeContact(b, i, 1, 0, 0, x, -vx, WALL)
       if (WIDE - x - Math.max(0, vx) * t < reach) this.planeContact(b, i, -1, 0, 0, WIDE - x, vx, WALL)
@@ -296,18 +305,19 @@ export class World {
     const m = 0.022
     const dvx = b.comV[0]! - a.comV[0]!, dvy = b.comV[1]! - a.comV[1]!, dvz = b.comV[2]! - a.comV[2]!
     const sweep = (Math.abs(dvx) + Math.abs(dvy) + Math.abs(dvz)) / PHYS.hz * 1.3
-    const r = m + sweep
-    for (let i = 0; i < a.sN; i++) {
-      const x = a.sPos[i * 3]!, y = a.sPos[i * 3 + 1]!, z = a.sPos[i * 3 + 2]!
-      if (x < b.aabb[0]! - r || y < b.aabb[1]! - r || z < b.aabb[2]! - r || x > b.aabb[3]! + r || y > b.aabb[4]! + r || z > b.aabb[5]! + r) continue
-      let ex = x - b.pos[0], ey = y - b.pos[1], ez = z - b.pos[2]
-      let X = b.pivot[0] + R[0]! * ex + R[3]! * ey + R[6]! * ez
-      let Y = b.pivot[1] + R[1]! * ex + R[4]! * ey + R[7]! * ez
-      let Z = b.pivot[2] + R[2]! * ex + R[5]! * ey + R[8]! * ez
+    const r = m + sweep, { sPos, sN } = a, { aabb, x: bx, pos: [bpx, bpy, bpz], pivot: [vx, vy, vz] } = b
+    const x0 = aabb[0]! - r, y0 = aabb[1]! - r, z0 = aabb[2]! - r, x1 = aabb[3]! + r, y1 = aabb[4]! + r, z1 = aabb[5]! + r
+    for (let i = 0; i < sN; i++) {
+      const x = sPos[i * 3]!, y = sPos[i * 3 + 1]!, z = sPos[i * 3 + 2]!
+      if (x < x0 || y < y0 || z < z0 || x > x1 || y > y1 || z > z1) continue
+      let ex = x - bpx, ey = y - bpy, ez = z - bpz
+      let X = vx + R[0]! * ex + R[3]! * ey + R[6]! * ez
+      let Y = vy + R[1]! * ex + R[4]! * ey + R[7]! * ez
+      let Z = vz + R[2]! * ex + R[5]! * ey + R[8]! * ez
       for (let it = 0; it < 4; it++) {
         b.embed(X, Y, Z, ti, tw, 0)
         ex = x; ey = y; ez = z
-        for (let e = 0; e < 8; e++) { const w = tw[e]!, j = ti[e]! * 3; ex -= w * b.x[j]!; ey -= w * b.x[j + 1]!; ez -= w * b.x[j + 2]! }
+        for (let e = 0; e < 8; e++) { const w = tw[e]!, j = ti[e]! * 3; ex -= w * bx[j]!; ey -= w * bx[j + 1]!; ez -= w * bx[j + 2]! }
         if (ex * ex + ey * ey + ez * ez < 6e-7) break
         X += R[0]! * ex + R[3]! * ey + R[6]! * ez
         Y += R[1]! * ex + R[4]! * ey + R[7]! * ez
@@ -346,7 +356,7 @@ export class World {
     }
   }
 
-  // ---- 小刻みの解 ----
+  // ---- 小刻みの解。solve.rs に同じ式がある。直すときは両方を直す ----
 
   private substep(live: SoftBody[], s: number): void {
     const h = this.h
@@ -471,7 +481,7 @@ export class World {
     const g0: V3 = [-(g1[0] + g2[0] + g3[0]), -(g1[1] + g2[1] + g3[1]), -(g1[2] + g2[2] + g3[2])]
     const G = [g0, g1, g2, g3]
     let w = 1e-9
-    G.forEach((g, i) => { w += inv[id[i]!]! * (g[0] ** 2 + g[1] ** 2 + g[2] ** 2) })
+    G.forEach((g, i) => { w += inv[id[i]!]! * (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) })
     const lam = Math.min((min6 - V) / w, 0.01) * 0.6
     G.forEach((g, i) => { for (let r = 0; r < 3; r++) x[id[i]! * 3 + r]! += lam * inv[id[i]!]! * g[r]! })
   }

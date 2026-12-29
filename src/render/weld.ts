@@ -59,7 +59,10 @@ export class Weld {
   /** 形の進みは秒単位でゆっくりなので、毎画面は計算しない。塊ごとに時刻をずらし、同じ画面に集めない */
   private wait = 0
   private level = -1
-  private faces: [vert: number, axis: number, grip: number][] = []
+  /** 合わせ目の頂点を [seam の番号の並び順, 面] で並べたもの。seamAt は並び順から seam の番号を引く */
+  private faces = new Int32Array(0)
+  private seamAt = new Int32Array(0)
+  private peak = new Float64Array(0)
 
   constructor(private body: SoftBody, private surf: Surface, pos: Float32Array, nor: Float32Array) {
     this.base = pos.slice(); this.baseN = nor.slice()
@@ -101,7 +104,7 @@ export class Weld {
     const was = new Int32Array(n).fill(-1)
     this.vert.forEach((v, i) => { was[v] = i })
     const vert: number[] = [], start = [0], hook: number[] = [], link: number[] = [], to: number[] = [], now: number[] = [], f = new Float64Array(4), m = [0, 0, 0], p = [0, 0, 0], q = [0, 0, 0], cells: V3[] = []
-    this.faces = []
+    const faces: number[] = [], seamAt = new Map<number, number>()
     for (let v = 0; v < n; v++) {
       p[0] = raw[v * 3]!; p[1] = raw[v * 3 + 1]!; p[2] = raw[v * 3 + 2]!
       let lock = -1
@@ -119,7 +122,7 @@ export class Weld {
         // 接触面の中の位置を、ワールドの並びで表す
         const a = (g.bond.axis + 1) % 3, b = (g.bond.axis + 2) % 3
         const u = aim[a * 3]! * m[0]! + aim[a * 3 + 1]! * m[1]! + aim[a * 3 + 2]! * m[2]!, w = aim[b * 3]! * m[0]! + aim[b * 3 + 1]! * m[1]! + aim[b * 3 + 2]! * m[2]!, on = dn < 1e-4 && out < 1e-4
-        if (on) { lock = axis; this.faces.push([v, axis, i]) }
+        if (on) { lock = axis; const k = v * 3 + axis; if (!seamAt.has(k)) seamAt.set(k, seamAt.size); faces.push(seamAt.get(k)!, i) }
         hook.push(i)
         link.push(1 - smooth(FROM, TO, d), 1 - smooth(0, 0.42, d), Math.min(1, Math.max(0, u + 0.5)), Math.min(1, Math.max(0, w + 0.5)), on ? Math.hypot(u, w) : -1)
       }
@@ -141,6 +144,7 @@ export class Weld {
     }
     this.vert = Int32Array.from(vert); this.start = Int32Array.from(start); this.hook = Int32Array.from(hook); this.link = Float32Array.from(link)
     this.to = Float32Array.from(to); this.now = Float32Array.from(now)
+    this.faces = Int32Array.from(faces); this.seamAt = Int32Array.from(seamAt.keys()); this.peak = new Float64Array(seamAt.size)
     this.moving = true; this.level = -1; this.wait = 1
   }
 
@@ -163,13 +167,13 @@ export class Weld {
   }
 
   /**
-   * 表示する形を作る。fresh: もとの面が動いた、dt: 形の時計(0なら止まっている)。
+   * 表示する形を作る。fresh: もとの面が動いた、dt: 形の時計(0なら止まっている)、later: 形を進めるのは次の画面以降に回す。
    */
-  update(dt: number, fresh: boolean, alpha: number, pos: Float32Array, nor: Float32Array): { shape: boolean; seam: boolean } {
+  update(dt: number, fresh: boolean, alpha: number, pos: Float32Array, nor: Float32Array, later = false): { shape: boolean; seam: boolean } {
     const { grips, vert, start, hook, link, to, now, body } = this, amount = grips.map(g => joined(g.bond))
     let moved = 0, seam = false
     this.wait += dt
-    const due = dt > 0 && this.ready && this.wait >= (fresh ? 1 / 40 : 1 / 15), sum = amount.reduce((s, v) => s + v, 0)
+    const due = dt > 0 && !later && this.ready && this.wait >= (fresh ? 1 / 40 : 1 / 15), sum = amount.reduce((s, v) => s + v, 0)
     if (due && (this.moving || Math.abs(sum - this.level) > 0.001)) {
       this.level = sum
       const rate = 1 - Math.exp(-this.wait / 0.07)
@@ -184,18 +188,19 @@ export class Weld {
       }
     }
     if (due && (fresh || this.moving || moved > 0)) {
-      const s = this.seam, next = new Map<number, number>()
-      for (const [v, axis, g] of this.faces) { const k = v * 3 + axis; next.set(k, Math.max(next.get(k) ?? 0, cleared(grips[g]!.bond))) }
-      for (const [k, v] of next) if (Math.abs(s[k]! - v) > 0.004 || (v === 0 && s[k] !== 0)) { s[k] = v; seam = true }
+      const { seam: s, faces, seamAt, peak } = this, clear = grips.map(g => cleared(g.bond))
+      peak.fill(0)
+      for (let e = 0; e < faces.length; e += 2) { const k = faces[e]!, v = clear[faces[e + 1]!]!; if (v > peak[k]!) peak[k] = v }
+      for (let i = 0; i < peak.length; i++) { const k = seamAt[i]!, v = peak[i]!; if (Math.abs(s[k]! - v) > 0.004 || (v === 0 && s[k] !== 0)) { s[k] = v; seam = true } }
     }
     const pull = grips.map(g => this.tug(g)), pulled = pull.some(p => p !== null)
     if (due) { this.wait = (this.body.id % 5) * 0.002; this.moving = moved > 1e-4 }
     if (!fresh && !pulled && !(due && moved > 4e-4)) return { shape: false, seam }
-    const { R } = body, { base, baseN } = this, gaps = grips.map((g, i) => (g.bond.state === 'on' && amount[i]! > 0.001 ? gap(g, alpha) : null))
+    const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = body.R as unknown as readonly number[] as [number, number, number, number, number, number, number, number, number], { base, baseN } = this, gaps = grips.map((g, i) => (g.bond.state === 'on' && amount[i]! > 0.001 ? gap(g, alpha) : null))
     if (fresh) { pos.set(base); nor.set(baseN) }
     for (let i = 0, o = 0; i < vert.length; i++, o += 6) {
       const v = vert[i]! * 3, a = now[o]!, b = now[o + 1]!, c = now[o + 2]!, d = now[o + 3]!, e = now[o + 4]!, f = now[o + 5]!
-      let x = base[v]! + R[0]! * a + R[1]! * b + R[2]! * c, y = base[v + 1]! + R[3]! * a + R[4]! * b + R[5]! * c, z = base[v + 2]! + R[6]! * a + R[7]! * b + R[8]! * c
+      let x = base[v]! + r0 * a + r1 * b + r2 * c, y = base[v + 1]! + r3 * a + r4 * b + r5 * c, z = base[v + 2]! + r6 * a + r7 * b + r8 * c
       let best = 0, bx = 0, by = 0, bz = 0
       for (let q = start[i]!; q < start[i + 1]!; q++) {
         const j = hook[q]!, l = q * STEP, h = gaps[j], t = pull[j], near = link[l + C]!, r = link[l + D]!
@@ -216,7 +221,7 @@ export class Weld {
         if (t && r >= 0) { const k = Math.exp(-((r / 0.2) ** 2)) * (1 - smooth(0.36, 0.5, r)); x += t[0]! * k; y += t[1]! * k; z += t[2]! * k }
       }
       pos[v] = x + bx; pos[v + 1] = y + by; pos[v + 2] = z + bz
-      const nx = baseN[v]! + R[0]! * d + R[1]! * e + R[2]! * f, ny = baseN[v + 1]! + R[3]! * d + R[4]! * e + R[5]! * f, nz = baseN[v + 2]! + R[6]! * d + R[7]! * e + R[8]! * f
+      const nx = baseN[v]! + r0 * d + r1 * e + r2 * f, ny = baseN[v + 1]! + r3 * d + r4 * e + r5 * f, nz = baseN[v + 2]! + r6 * d + r7 * e + r8 * f
       const len = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1)
       nor[v] = nx * len; nor[v + 1] = ny * len; nor[v + 2] = nz * len
     }

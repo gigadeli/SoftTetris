@@ -1,5 +1,5 @@
 import type { Wide } from '../src/game/types'
-import { VERSION, type Down, type Rule, type Turned, type Up, type Why } from '../src/net/talk'
+import { oldest, VERSION, type Down, type Rule, type Turned, type Up, type Why } from '../src/net/talk'
 import { BATTLE } from '../src/tuning'
 
 /** 決まりの時間 ms */
@@ -60,7 +60,7 @@ export class Room {
   /** 席に着く。前と同じ合い札なら、元の席へ戻る。座れたら席の番号を返す */
   join(m: Extract<Up, { t: 'hello' }>, now: number): number | 'version' | 'full' {
     const t = this.table
-    if (m.v !== VERSION) return 'version'
+    if (m.v > VERSION || m.v < oldest(this.table.wide)) return 'version'
     this.due(now)
     let i = t.seats.findIndex(s => s?.key === m.key)
     if (t.phase !== 'play') this.watch(now, i)
@@ -241,7 +241,7 @@ export class Room {
     return true
   }
   private start(i: number, now: number): void { const t = this.table; this.send(i, { t: 'start', game: t.game, seed: t.seed, in: t.startAt - now, sec: this.sec }) }
-  private get sec(): number { return this.table.sec ?? BATTLE.matchSec[this.table.wide]! }
+  private get sec(): number { return this.table.sec ?? BATTLE.matchSec[this.table.wide] }
   /** 残り時間を知らせる。眠っていた端末は、時計が遅れていることがある */
   private time(i: number, now: number): void { const t = this.table; this.send(i, { t: 'time', game: t.game, left: t.endAt - now }) }
 

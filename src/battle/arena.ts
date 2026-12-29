@@ -40,13 +40,13 @@ class Practice implements Arena {
 
   start(): void {
     const { app } = this, seed = (Math.random() * 2 ** 32) >>> 0, size = this.field('plate').value
-    const plate = size ? (size.split('x').map(Number) as [number, number]) : BATTLE.plate[WIDE]!, junk = this.field('rule').value === 'junk'
+    const plate = size ? (size.split('x').map(Number) as [number, number]) : BATTLE.plate[WIDE], junk = this.field('rule').value === 'junk'
     const duel: Duel = { plate, holdSec: +this.field('hold').value, junk }
     app.startGame(seed, duel)
     if (junk) app.stage.expect(plateCells(plate))
     this.theirs = new Game(seed, duel)
     this.bot = new Bot(this.theirs, this.skill, seed)
-    this.match = new Match({ mine: app.game, theirs: this.theirs }, +this.field('sec').value || BATTLE.matchSec[WIDE]!, junk)
+    this.match = new Match({ mine: app.game, theirs: this.theirs }, +this.field('sec').value || BATTLE.matchSec[WIDE], junk)
     document.body.classList.add('duel')
     app.layout(); this.draw(); this.frame(0)
   }

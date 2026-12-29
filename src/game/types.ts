@@ -3,7 +3,7 @@ export type BlobId = number
 export type Axis = 0 | 1 | 2
 
 /** 選べる広さ。一辺のマス数で、初めの値が標準 */
-export const WIDES = [4, 5] as const
+export const WIDES = [4, 5, 6, 7] as const
 export type Wide = (typeof WIDES)[number]
 const size: [number, number, number] = [WIDES[0], 6, WIDES[0]]
 /** 盤面の大きさ [幅X, 高さY, 奥行きZ] */

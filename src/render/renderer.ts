@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { WIDE, type BlobId, type V3 } from '../game/types'
+import { SIZE, WIDE, WIDES, type BlobId, type V3 } from '../game/types'
 import { SoftBody } from '../physics/body'
 import { Bonds } from '../physics/bonds'
 import type { Contact } from '../physics/world'
@@ -17,6 +17,8 @@ import { ease, type Field } from './liquid'
 import { draw, strands } from './thread'
 import { Weld } from './weld'
 
+/** いちばん広い箱の、一段のマス数 */
+const AREA = Math.max(...WIDES) ** 2
 /** 画素に書く番号は8ビットなので、これが上限 */
 const MAX_BLOBS = 256
 /** 塊ごとの値を並べる段数。中身は SHADE_FRAG の uBlobs にある */
@@ -25,6 +27,8 @@ const ROWS = 8
 export type Job = () => boolean | void
 /** 液の粒の動きを先に計算するときの分け方。一つが長いと、残りの用意が溶け始めに間に合わない */
 const BREWS = 13
+/** 送るかどうかを自分で決める uniform */
+type Sent = THREE.IUniform & { needsUpdate?: boolean }
 /** 光の減衰に使う粗い体積。箱の外側へ1マスずつ余らせる */
 const VOL_RES = 3, VOL_Y = 33, volSide = (): number => (WIDE + 2) * VOL_RES
 
@@ -137,6 +141,9 @@ export class JellyRenderer {
   private iw = 0
   private ih = 0
   private volDirty = true
+  /** 描いたコマ数と、材質ごとに沈みの表を送ったコマ */
+  private frames = 0
+  private readonly fed = new WeakMap<THREE.Material, number>()
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' })
@@ -197,7 +204,7 @@ export class JellyRenderer {
     this.glass.frustumCulled = false
     this.caseScene.add(this.glass)
 
-    const cap = 1200
+    const cap = AREA * SIZE[1] * LOOK.bubblesPerCell + 200
     for (const [name, k] of [['position', 3], ['size', 1], ['blob', 1], ['sunk', 1]] as const)
       this.bubbleGeo.setAttribute(name, new THREE.BufferAttribute(new Float32Array(cap * k), k).setUsage(THREE.DynamicDrawUsage))
     const pts = new THREE.Points(this.bubbleGeo, this.mat.bubble)
@@ -207,7 +214,7 @@ export class JellyRenderer {
     this.guideGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), 3))
     this.guideGeo.setIndex([0, 1, 2, 0, 2, 3])
     for (const [name, k] of [['iPos', 3], ['iEdge', 4], ['iInfo', 4]] as const)
-      this.guideGeo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(56 * k), k).setUsage(THREE.DynamicDrawUsage))
+      this.guideGeo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array((AREA + 40) * k), k).setUsage(THREE.DynamicDrawUsage))
     this.guideGeo.instanceCount = 0
     const gm = new THREE.Mesh(this.guideGeo, this.mat.guide)
     gm.frustumCulled = false
@@ -339,7 +346,7 @@ export class JellyRenderer {
     geo.setIndex(new THREE.BufferAttribute(surf.index, 1))
     const slot = this.takeSlot(), mesh = new THREE.Mesh(geo, this.mat.gbuf), next: Next = { body, slot, mesh, skin: new Skin(body, surf, key), pos, nor, fade: 0 }
     mesh.frustumCulled = false
-    mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, color, 0, next.fade, 1)
+    this.dress(mesh, m => this.bind(m, slot, color, 0, next.fade, 1))
     this.jelly.add(mesh)
     this.next = next
   }
@@ -385,7 +392,7 @@ export class JellyRenderer {
       body, slot, mesh, skin, surf, pos, nor, fresh: true, morph: parentCells ? 0 : 1, still: false, fade: 1, aim: 1, press: body.press, sunk: landed(body),
       bubbles: makeBubbles(body, slot), weld: null, mixed: false, bound: '', flat: body.color === BATTLE.color ? new Float64Array(12) : null,
     }
-    mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, body.color, view.sunk, view.fade, 1)
+    this.dress(mesh, m => this.bind(m, slot, body.color, view.sunk, view.fade, 1))
     this.jelly.add(mesh)
     this.views.set(body.id, view)
     const worn = parentCells && this.shed.get(parentCells)
@@ -476,7 +483,7 @@ export class JellyRenderer {
       geo.setIndex(new THREE.BufferAttribute(data.index, 1))
       const mesh = new THREE.Mesh(geo, this.mat.gbuf), part: Puddle = { mesh, slot, id: slot, data, sheet, fade: 1, film: data === film, bubbles: data === film && this.quality.bubbles ? makeBubbles(data.body, slot) : null, flat: data === film && data.body.color === BATTLE.color ? unbend(data.body.X, data.body.x) : null }
       mesh.frustumCulled = false
-      mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, part.id, data.body.color, 1, part.fade, part.film ? density(melt.tick) : MELT.dropDense, part.film ? [part.sheet!.y0, softness(melt.tick), drying(melt.tick), settling(melt.tick), staining(melt.tick)] : undefined)
+      this.dress(mesh, m => this.bind(m, part.id, data.body.color, 1, part.fade, part.film ? density(melt.tick) : MELT.dropDense, part.film ? [part.sheet!.y0, softness(melt.tick), drying(melt.tick), settling(melt.tick), staining(melt.tick)] : undefined))
       this.jelly.add(mesh)
       return part
     })
@@ -554,12 +561,14 @@ export class JellyRenderer {
     for (const v of this.unbound) { this.unbound.delete(v); if (this.views.get(v.body.id) === v) { this.weld(v); break } }
     this.shed.clear()
     this.blend.sync(bonds, this.bodies(), move <= 0)
+    // 画面の間隔が長い端末では、どの塊も毎回が形を進める番になる。三つの組に分けて、順に進める
+    const turns = move > 1 / 30 ? 3 : 1
     for (const v of this.views.values()) {
       const o = (MAX_BLOBS * 3 + v.slot) * 4, { body } = v, back = (1 - alpha) / PHYS.hz
       for (let i = 0; i < 3; i++) d[o + i] = body.mode === 'held' ? 0 : body.pos[i]! - body.comV[i]! * back - body.aimPos[i]!
       d[o + 3] = v.mixed ? 1 : 0
       if (!v.weld) continue
-      const got = v.weld.update(move, v.fresh, alpha, v.pos, v.nor)
+      const got = v.weld.update(move, v.fresh, alpha, v.pos, v.nor, (v.slot + this.frames) % turns > 0)
       v.fresh = false
       if (got.shape) { v.mesh.geometry.getAttribute('position').needsUpdate = v.mesh.geometry.getAttribute('normal').needsUpdate = true; this.volDirty = true }
       if (got.seam) v.mesh.geometry.getAttribute('seam').needsUpdate = true
@@ -612,7 +621,7 @@ export class JellyRenderer {
         geo.setIndex(new THREE.BufferAttribute(data.index, 1).setUsage(THREE.DynamicDrawUsage))
         const mesh = new THREE.Mesh(geo, this.mat.gbuf)
         mesh.frustumCulled = false
-        mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, 0, 1, 1, MELT.dense, [y, 1, 0, 1, 1])
+        this.dress(mesh, m => this.bind(m, slot, 0, 1, 1, MELT.dense, [y, 1, 0, 1, 1]))
         this.jelly.add(mesh)
         this.pools.set(y, (p = { mesh, slot, data, y }))
       }
@@ -653,7 +662,7 @@ export class JellyRenderer {
     geo.setIndex(new THREE.BufferAttribute(index, 1))
     const mesh = new THREE.Mesh(geo, this.mat.gbuf), b: Bead = { mesh, slot, pos, nor, color: 0 }
     mesh.frustumCulled = false; mesh.visible = false
-    mesh.onBeforeRender = (_r, _s, _c, _g, m) => this.bind(m as THREE.ShaderMaterial, slot, b.color, 1, 1, MELT.dropDense)
+    this.dress(mesh, m => this.bind(m, slot, b.color, 1, 1, MELT.dropDense))
     this.jelly.add(mesh); to.push(b)
     return b
   }
@@ -682,6 +691,14 @@ export class JellyRenderer {
     return slot
   }
 
+  /** 描く直前に、その塊の値を材質へ渡す */
+  private dress(mesh: THREE.Mesh, bind: (m: THREE.ShaderMaterial) => void): void {
+    mesh.onBeforeRender = (_r, _s, _c, _g, m) => bind(m as THREE.ShaderMaterial)
+    mesh.onAfterRender = () => { this.sendDents(true) }
+  }
+  /** 沈みの表は大きいので、材質ごとに1コマ一度だけ送る。続く塊では、GPU に残っている同じ値を使う */
+  private sendDents(on: boolean): void { (this.common.uDentA as Sent).needsUpdate = (this.common.uDentB as Sent).needsUpdate = on }
+
   /** 共通の材質に、いま描く塊の番号や色を渡す */
   private bind(m: THREE.ShaderMaterial, slot: number, color: number, sunk: number, fade: number, dense: number, rim: readonly number[] = [0, 1, 0, 1, 1]): void {
     const un = m.uniforms
@@ -694,6 +711,8 @@ export class JellyRenderer {
       un.uDense!.value = dense
       un.uFade!.value = fade
     }
+    this.sendDents(this.fed.get(m) !== this.frames)
+    this.fed.set(m, this.frames)
     m.uniformsNeedUpdate = true
   }
 
@@ -779,15 +798,15 @@ export class JellyRenderer {
     F.fill(0)
     for (const v of this.views.values()) {
       const { body } = v, j = JELLIES[body.color % JELLIES.length]!
-      const r = j.absorb[0] / 4, g = j.absorb[1] / 4, b = j.absorb[2] / 4
-      for (let i = 0; i < body.n; i++) {
+      const r = j.absorb[0] / 4, g = j.absorb[1] / 4, b = j.absorb[2] / 4, { tick0, x, mass, n } = body, { fade } = v
+      for (let i = 0; i < n; i++) {
         const k = i * 3
-        const px = (body.tick0[k]! + (body.x[k]! - body.tick0[k]!) * alpha + 1) * res - 0.5
-        const py = (body.tick0[k + 1]! + (body.x[k + 1]! - body.tick0[k + 1]!) * alpha + 1) * res - 0.5
-        const pz = (body.tick0[k + 2]! + (body.x[k + 2]! - body.tick0[k + 2]!) * alpha + 1) * res - 0.5
+        const px = (tick0[k]! + (x[k]! - tick0[k]!) * alpha + 1) * res - 0.5
+        const py = (tick0[k + 1]! + (x[k + 1]! - tick0[k + 1]!) * alpha + 1) * res - 0.5
+        const pz = (tick0[k + 2]! + (x[k + 2]! - tick0[k + 2]!) * alpha + 1) * res - 0.5
         const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz)
         if (ix < 0 || iy < 0 || iz < 0 || ix >= nx - 1 || iy >= ny - 1 || iz >= nz - 1) continue
-        const fx = px - ix, fy = py - iy, fz = pz - iz, m = body.mass[i]! * 27 * v.fade
+        const fx = px - ix, fy = py - iy, fz = pz - iz, m = mass[i]! * 27 * fade
         for (let e = 0; e < 8; e++) {
           const w = m * (e & 1 ? fx : 1 - fx) * (e & 2 ? fy : 1 - fy) * (e & 4 ? fz : 1 - fz)
           const o = (((iz + (e >> 2)) * ny + iy + ((e >> 1) & 1)) * nx + ix + (e & 1)) * 4
@@ -845,6 +864,7 @@ export class JellyRenderer {
     if (!this.w) return
     const { gl, rig, common, mat } = this
     gl.info.reset()
+    this.frames++
     this.syncBlobs(move, alpha)
     this.syncVolume(alpha)
     if (move > 0) this.dents.update(move, this.bodies())

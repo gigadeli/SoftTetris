@@ -24,7 +24,7 @@ type Drop = {
   since: number; plan: { drip: Drip; wave: Wave } | null; cargo: Cargo[]
 }
 /** 着地で縁へ伝わる一度きりの波 */
-type Ring = { lv: number; cells: number[]; age: number; force: number }
+type Ring = { lv: number; cells: number[]; age: number; force: number; far?: { n: number; d: Float64Array } }
 
 /** 高さごとの場と、そこに描く面 */
 class Level {
@@ -198,7 +198,7 @@ export class Residue {
       s.vx[i]! += k * Math.sin(1.9 * z + 0.5 * t + a) * Math.cos(0.8 * x - 0.3 * t); s.vz[i]! -= k * Math.sin(1.9 * x - 0.4 * t + a * 1.3) * Math.cos(0.8 * z + 0.35 * t)
     }
   }
-  private wave(id: number): Wave | undefined { return this.waves.find(w => w.id === id) }
+  private wave(id: number): Wave | undefined { for (const w of this.waves) if (w.id === id) return w; return undefined }
   /** 寿命による濃さ。終わりへ向けてなだらかに0になる */
   private left(i: number): number {
     const w = this.wave(this.swarm.wave[i]!)
@@ -457,11 +457,17 @@ export class Residue {
     }
     field.settle()
     const rings = this.rings.filter(r => r.lv === y && r.cells.length)
+    // 縁までの距離は、波が広がる間も変わらない
+    for (const r of rings) if (r.far?.n !== n) {
+      const d = new Float64Array(n * n)
+      for (let o = 0; o < d.length; o++) d[o] = away(r.cells, X[o % n]!, X[(o / n) | 0]!)[0]
+      r.far = { n, d }
+    }
     for (let iz = 0, o = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++, o++) {
       let T = fill[o]!
       for (const r of rings) {
-        const t = (r.age - 1 + u) * TICK, d = away(r.cells, X[ix]!, X[iz]!)[0] - RESIDUE.rippleSpeed * t
-        T += RESIDUE.ripple * r.force * Math.exp(-((d / 0.13) ** 2) - t * 3.4)
+        const t = (r.age - 1 + u) * TICK, d = r.far!.d[o]! - RESIDUE.rippleSpeed * t, e = -((d / 0.13) ** 2) - t * 3.4
+        if (e > -60) T += RESIDUE.ripple * r.force * Math.exp(e)   // これより小さい分は、足しても値が変わらない
       }
       const w = tint[o * 7 + 6]!
       thick[o] = T + depthOf(phi[o]!) * (w > 1e-9 ? 1 - cut * (thin[o]! / w) : 1); crest[o] = base[o]! + T
@@ -618,7 +624,7 @@ function away(cells: readonly number[], x: number, z: number): [number, number, 
   let d = 9, dx = 0, dz = 0
   const W = WIDE
   for (const c of cells) {
-    const cx = c % W, cz = (c / W) | 0, a = x < cx ? x - cx : x > cx + 1 ? x - cx - 1 : 0, b = z < cz ? z - cz : z > cz + 1 ? z - cz - 1 : 0, l = Math.hypot(a, b)
+    const cx = c % W, cz = (c / W) | 0, a = x < cx ? x - cx : x > cx + 1 ? x - cx - 1 : 0, b = z < cz ? z - cz : z > cz + 1 ? z - cz - 1 : 0, l = a && b ? Math.hypot(a, b) : Math.abs(a + b)
     if (l < d) { d = l; dx = l ? a / l : 0; dz = l ? b / l : 0 }
   }
   return [d, dx, dz]
@@ -637,15 +643,18 @@ function slope(q: Float32Array, a: number, b: number, k: number, n: number, res:
 }
 /** 色は、いちばん近い粒のものがほとんどを占める。境目だけが少し混ざる */
 function stain({ n, field: { X }, tint, thin, res }: PoolMesh, x: number, z: number, a: number, color: number, link: ArrayLike<number> | null, from: number, loose: number): void {
-  const R = 0.64, i2 = 1 / (R * R), W = WIDE, last = W - 1, j = JELLIES[color % JELLIES.length]!
+  const R = 0.64, i2 = 1 / (R * R), W = WIDE, last = W - 1, { absorb: [ar, ag, ab], scatter: [sr, sg, sb] } = JELLIES[color % JELLIES.length]!
   const x0 = Math.max(0, Math.ceil((x - R) * res)), x1 = Math.min(n - 1, Math.floor((x + R) * res)), z0 = Math.max(0, Math.ceil((z - R) * res)), z1 = Math.min(n - 1, Math.floor((z + R) * res))
-  for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
-    const t = 1 - ((X[ix]! - x) ** 2 + (X[iz]! - z) ** 2) * i2
-    if (t <= 0) continue
-    const t2 = t * t, t4 = t2 * t2, w = t4 * t4 * a * ((link ? link[from + Math.min(last, X[iz]! | 0) * W + Math.min(last, X[ix]! | 0)]! : 1) + 1e-3), o = (iz * n + ix) * 7
-    tint[o]! += w * j.absorb[0]; tint[o + 1]! += w * j.absorb[1]; tint[o + 2]! += w * j.absorb[2]
-    tint[o + 3]! += w * j.scatter[0]; tint[o + 4]! += w * j.scatter[1]; tint[o + 5]! += w * j.scatter[2]; tint[o + 6]! += w
-    thin[iz * n + ix]! += w * loose
+  for (let iz = z0; iz <= z1; iz++) {
+    const dz = X[iz]! - z, dz2 = dz * dz, row = from + Math.min(last, X[iz]! | 0) * W
+    for (let ix = x0, p = iz * n + x0, o = p * 7; ix <= x1; ix++, p++, o += 7) {
+      const dx = X[ix]! - x, t = 1 - (dx * dx + dz2) * i2
+      if (t <= 0) continue
+      const t2 = t * t, t4 = t2 * t2, w = t4 * t4 * a * ((link ? link[row + Math.min(last, X[ix]! | 0)]! : 1) + 1e-3)
+      tint[o]! += w * ar; tint[o + 1]! += w * ag; tint[o + 2]! += w * ab
+      tint[o + 3]! += w * sr; tint[o + 4]! += w * sg; tint[o + 5]! += w * sb; tint[o + 6]! += w
+      thin[p]! += w * loose
+    }
   }
 }
 /** 支えのマス c の上面に並ぶ 4×4 の粒子 */

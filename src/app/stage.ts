@@ -1,7 +1,7 @@
 import type { Game, GameEvent, Piece, Plate } from '../game/game'
 import { SHAPES } from '../game/shapes'
 import type { Blob } from '../game/board'
-import { cellKey, setWide, SIZE, WIDE, type BlobId, type V3, type Wide } from '../game/types'
+import { CELLS, cellKey, setWide, SIZE, WIDE, type BlobId, type V3, type Wide } from '../game/types'
 import { SoftBody, matToQuat } from '../physics/body'
 import { blended, Bonds, centre } from '../physics/bonds'
 import type { Spot } from '../audio/idle'
@@ -121,14 +121,16 @@ export class Stage {
     const plan = { gone: gone.map(({ r, p }) => ({ cells: r.cells, color: p!.color })), left: wave.fragments.map(f => ({ cells: f.from })) }
     this.warm.push(...(this.view.foresee(plan, gone.map(({ r, p }) => r.parent === coming?.id ? null : { body: { R: p!.R, pos: p!.aimPos, pivot: p!.pivot }, cells: localCells(p!, r.cells), parent: r.cells.length === p!.cells.length ? undefined : p!.cells })) ?? []))
   }
-  /** 描画フレームごとに1回呼ぶ。軽い仕事が続くときは、3 ms を超えるまでまとめて進める */
-  prewarm(): void {
-    const from = performance.now()
+  /** 構えているピースが、いまの狙いに落ちたときの下ごしらえ。ほかの下ごしらえの途中なら何もしない */
+  aim(game: Game, coming: Blob): void { if (!this.warm.length) this.foresee(game, coming) }
+  /** 描画フレームごとに1回呼ぶ。軽い仕事が続くときは、4×4で3 ms を超えるまでまとめて進める。仕事の量は箱の広さに比例するので、同じコマ数で終わるよう時間も合わせる。コマの間隔(秒)が長い端末では、その3割まで使う */
+  prewarm(frameSec = 0): void {
+    const from = performance.now(), most = this.warm.length ? Math.max((3 * CELLS) / 16, frameSec > 1 / 40 ? frameSec * 300 : 0) : 3
     do {
       const list = this.warm.length ? this.warm : this.shapes, job = list.shift()
       if (!job) return
       if (job()) list.unshift(job)
-    } while (performance.now() - from < 3)
+    } while (performance.now() - from < most)
   }
 
   handle(e: GameEvent, game?: Game): void {
@@ -178,7 +180,8 @@ export class Stage {
         for (const [b, parent] of made) { world.add(b); view.add(b, b.cells.length === parent.length ? undefined : parent) }
         this.melt = { gone, left, steps: 0 }
         view.pour(this.melt)
-        world.wakeAll()
+        // 溶けている間は支えの形が変わらない。広い箱では、切られていない塊を眠らせたままにして計算を減らす。落とすときには全部を起こす
+        if (WIDE < 6) world.wakeAll()
         return
       }
       case 'refall':

@@ -28,6 +28,13 @@ const CHAIN: Case = {
   expected: { landingY: 1, clearWaves: [[1, 2], [0]], remaining: [] },
 }
 
+/** n×n で、奥の角の一列に棒を立てて一段をそろえる。上の段にも、壁に接する塊が残る */
+const lastOf = (n: Wide): Case => {
+  const row = (f: (x: number) => boolean): string => Array.from({ length: n }, (_, x) => (f(x) ? '#' : '.')).join('')
+  return { id: `${n}×${n}・最後の一列`, shape: 'bar', local: [[0, 0, 0], [0, 1, 0]], originXZ: [n - 1, n - 1], layers: [Array.from({ length: n }, (_, z) => row(x => x < n - 1 || z < n - 1)), Array.from({ length: n }, (_, z) => row(x => (z === 0 ? x < 2 : z === n - 2 && x >= n - 2)))],
+    expected: { landingY: 0, clearWaves: [[0]], remaining: [] } }
+}
+
 beforeEach(() => setWide(5))
 afterEach(() => setWide(4))
 
@@ -51,6 +58,13 @@ describe('5×5 の規則', () => {
     const got = (): Record<string, number> => Object.fromEntries((Object.keys(SHAPES) as ShapeName[]).map(s => [s, reach(s)]))
     expect(got()).toEqual(all(25)); setWide(4); expect(got()).toEqual(all(16))
   })
+  it.each([6, 7] as Wide[])('%i×の箱は、すべてのマスが埋まったときだけ一段が消え、どの形も隅まで届く', n => {
+    setWide(n)
+    expect(full(n * n - 1).board.fullLayers()).toEqual([]); expect(full(n * n).board.fullLayers()).toEqual([0]); expect(() => full(0).board.add([[n, 0, 0]])).toThrow('盤外')
+    for (const s of Object.keys(SHAPES) as ShapeName[]) expect(new Set(placements(new Game(1).board.heights(), SHAPES[s]).flatMap(p => p.cells.map(c => `${c[0] + p.at.u},${c[2] + p.at.v}`))).size, s).toBe(n * n)
+    const g = new Game(1); g.hold('square', 0); for (let i = 0; i < 12; i++) { g.move(1, 0); g.move(0, 1); for (let k = 0; k < 20; k++) g.tick() }
+    const at = g.target()!.cells; expect([Math.max(...at.map(c => c[0])), Math.max(...at.map(c => c[2]))]).toEqual([n - 1, n - 1])
+  })
   it('構えは箱の中央から始まり、壁へ押し続けても五列目で止まる', () => {
     const g = new Game(1), p = g.hold('square', 0)
     expect([p.x, p.z].every(v => v === 1 || v === 2)).toBe(true)
@@ -67,11 +81,12 @@ describe('5×5 の規則', () => {
   it('粒とくぼみの上限は、広さに見合う', () => {
     const at = (n: Wide): number[] => { setWide(n); return [new Swarm().most, limit(CELLS)] }
     expect([at(4), at(5)]).toEqual([[1400, 24], [2187, 38]])
+    for (const n of [6, 7] as Wide[]) { const [most, dents] = at(n); expect(most! / (n * n)).toBeCloseTo(87.5, -1); expect(dents! / (n * n)).toBeCloseTo(1.5, 1) }
   })
   it('着地点を隠す塊は、箱を出るまで探す', () => {
     const el = (CAMERA.elevation * Math.PI) / 180
     let far = 0
-    for (const n of [4, 5, 6]) for (let q = 0; q < 4; q++) {
+    for (const n of [4, 5, 6, 7]) for (let q = 0; q < 4; q++) {
       setWide(n as Wide)
       const az = (CAMERA.azimuth * Math.PI) / 180 + (q * Math.PI) / 2, d = [Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)]
       const from: V3 = [d[0]! > 0 ? 0 : n - 1, 0, d[2]! > 0 ? 0 : n - 1], g = new Game(1), id = new Map<string, number>(), want = new Set<number>()
@@ -92,16 +107,16 @@ it('広さを替えると、舞台を片付けて描画を作り直す。同じ�
   expect(calls.slice(1)).toEqual(['add', 'clear', 'reshape']); expect(s.world.bodies.size).toBe(0); expect(WIDE).toBe(4)
 })
 
-describe('5×5 の物理と溶ける演出', () => {
-  const EDGES = ['x0', 'x5', 'z0', 'z5'], NOOKS = ['00', '05', '50', '55']
+describe('広い箱の物理と溶ける演出', () => {
+  const EDGES = ['x0', 'x9', 'z0', 'z9'], NOOKS = ['00', '09', '90', '99']   // 9 は奥の壁
   /** どの辺・どの角の近くにあるか。縦横をまとめて見ると、片側だけの欠けに気づけない */
   const near = (x: number, z: number, d: number, to: Set<string>): void => {
-    const a = x < d ? '0' : x > 5 - d ? '5' : '', b = z < d ? '0' : z > 5 - d ? '5' : ''
+    const a = x < d ? '0' : x > WIDE - d ? '9' : '', b = z < d ? '0' : z > WIDE - d ? '9' : ''
     if (a) to.add('x' + a); if (b) to.add('z' + b); if (a && b) to.add(a + b)
   }
   /** 描く面の点が、箱の中にあって数として正しいことを確かめる */
   const inside = (pos: Float32Array, n: number, over = 0.03): void => {
-    for (let k = 0; k < n * 3; k += 3) for (const v of [pos[k]!, pos[k + 2]!]) if (!(v > -over && v < 5 + over)) throw new Error(`箱の外 ${v}`)
+    for (let k = 0; k < n * 3; k += 3) for (const v of [pos[k]!, pos[k + 2]!]) if (!(v > -over && v < WIDE + over)) throw new Error(`箱の外 ${v}`)
   }
   /** 膜を頭から終わりまで描き、溶け始めに触れている辺と角、染まり方のいちばん薄い所と調べた点の数を返す */
   const film = (t: Play): { at: Set<string>[]; stains: number; dyed: number } => {
@@ -119,8 +134,9 @@ describe('5×5 の物理と溶ける演出', () => {
     }
     return { at, stains, dyed }
   }
-  for (const [of, waves] of [[LAST, 1], [HOLLOW, 1], [PAIR, 1], [CHAIN, 2]] as const) for (const quality of ['high', 'low'] as const)
+  for (const [of, waves, wide] of [[LAST, 1, 5], [HOLLOW, 1, 5], [PAIR, 1, 5], [CHAIN, 2, 5], [lastOf(6), 1, 6], [lastOf(7), 1, 7]] as const) for (const quality of ['high', 'low'] as const)
     it(`${of.id}(${quality}): 膜も残液も箱いっぱいに広がり、漏れず、最後は残らない`, () => {
+      setWide(wide)
       const t = 'shape' in of ? play(of, quality) : board(of, quality), r = t.residue
       const reached = new Set<string>(), add = r.swarm.add
       let refused = 0, checked = 0, most = 0
@@ -131,14 +147,14 @@ describe('5×5 の物理と溶ける演出', () => {
       expect(seen.dyed).toBeGreaterThan(1000); expect(seen.stains).toBeGreaterThan(1e-6)
       for (const m of t.melts) for (const s of m.sheets) {
         const cells = new Set<number>(); s.gather.each(6, (x, z) => { cells.add(cellOf(x, z)) })
-        expect([s.gather.n, cells.size]).toEqual([25 * QUALITY[quality].grains, 25])
+        expect([s.gather.n, cells.size]).toEqual([CELLS * QUALITY[quality].grains, CELLS])
       }
       while (r.busy) {
         t.tick()
         const { swarm: s } = r, held = new Map<number, number>()
         most = Math.max(most, s.n)
         for (let i = 0; i < s.n; i++) {
-          if (Math.min(s.x[i]!, s.z[i]!) < RESIDUE.wall - 1e-4 || Math.max(s.x[i]!, s.z[i]!) > 5 - RESIDUE.wall + 1e-4) throw new Error('壁の外')
+          if (Math.min(s.x[i]!, s.z[i]!) < RESIDUE.wall - 1e-4 || Math.max(s.x[i]!, s.z[i]!) > WIDE - RESIDUE.wall + 1e-4) throw new Error('壁の外')
           near(s.x[i]!, s.z[i]!, 0.7, reached)
           if (!r.levels[s.lv[i]!]!.ground.firm[cellOf(s.x[i]!, s.z[i]!)]) held.set(s.lv[i]!, (held.get(s.lv[i]!) ?? 0) + s.amp[i]!)
         }

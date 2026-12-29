@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { newTable, Room, TIME, type Post } from '../server/room'
+import type { Wide } from '../src/game/types'
 import { pack, readUp, unpack, VERSION, type Down, type Rule, type Up } from '../src/net/talk'
 
 const KEYS = ['a', 'b', 'c'].map(c => c.repeat(32)) as [string, string, string]
 type Of<T extends Down['t']> = Extract<Down, { t: T }>
 /** 二人の端末に見立てて、部屋へ話しかける。got は、それぞれに届いた文 */
-function table(rule: Rule = 'junk', wide: 4 | 5 = 4) {
+function table(rule: Rule = 'junk', wide: Wide = 4) {
   // 切れた席の alive は null、合図が途絶えた席は最後に届いた時刻の負の数。ほかは、いまも届いている
   const alive = (i: number): number | null => { const v = h.alive[i]!; return v === null ? null : v < 0 ? -v : h.now }
   let room = new Room(newTable(wide, rule, 0), alive, () => 0.5)
@@ -35,6 +36,9 @@ describe('部屋に入る', () => {
   it('二人までで、三人目は断る。版が違うページも断る', () => {
     const h = table()
     expect([h.hello(0), h.last(0, 'room')!.rival, h.hello(1), h.last(0, 'room')!.rival, h.last(1, 'room')!.rival, h.hello(2), h.hello(2, 0, VERSION + 1)]).toEqual([0, 'none', 1, 'here', 'here', 'full', 'version'])
+  })
+  it('6×6から上の部屋には、その広さを知らない古いページを入れない', () => {
+    for (const [wide, got] of [[4, 0], [5, 0], [6, 'version'], [7, 'version']] as const) { const h = table('junk', wide); expect([h.hello(0, 0, 1), h.hello(1, 0, 0)], `${wide}`).toEqual([got, 'version']); expect(h.hello(1)).toBe(got === 0 ? 1 : 0) }
   })
   it('リンクを送りに別のアプリへ移っても、同じ合い札なら席に戻る', () => {
     const h = table(); h.hello(0); h.left(0); h.now += 90_000
@@ -220,14 +224,14 @@ describe('届いた文を読む', () => {
     expect(readUp(JSON.stringify({ t: 'hello', v: 1, key: KEYS[0], game: 0 }))).not.toBeNull()
   })
   it.each(['', 'null', '[]', '7', '{', '{"t":"end"}', '{"t":"hello","v":1,"key":"短い","game":0}', '{"t":"quit"}', '{"t":"done","game":1,"score":"9"}',
-    ...[{ score: -1 }, { score: 1.5 }, { score: 1e12 }, { n: null }, { pile: 'x' }, { pile: [[7, 1]] }, { pile: [[0]] }, { pile: [[0, 999]] }, { pile: [[0, '<b>']] }, { pile: Array.from({ length: 201 }, () => [0, 1]) }, { pile: [[0, ...Array.from({ length: 201 }, () => 1)]] }].map(v => JSON.stringify({ ...turn, ...v })), ' '.repeat(9000), JSON.stringify({ t: 'ready', x: 'あ'.repeat(3000) })])('形が違うものは捨てる %#', text => { expect(readUp(text)).toBeNull() })
+    ...[{ score: -1 }, { score: 1.5 }, { score: 1e12 }, { n: null }, { pile: 'x' }, { pile: [[7, 1]] }, { pile: [[0]] }, { pile: [[0, 999]] }, { pile: [[0, '<b>']] }, { pile: Array.from({ length: 393 }, () => [0, 1]) }, { pile: [[0, ...Array.from({ length: 393 }, () => 1)]] }].map(v => JSON.stringify({ ...turn, ...v })), ' '.repeat(9000), JSON.stringify({ t: 'ready', x: 'あ'.repeat(3000) })])('形が違うものは捨てる %#', text => { expect(readUp(text)).toBeNull() })
   it('文字でないものは捨てる', () => { expect(readUp(new ArrayBuffer(8))).toBeNull() })
-  it.each([4, 5])('盤面は、詰めて開いても変わらない (%i)', wide => {
+  it.each([4, 5, 6, 7])('盤面は、詰めて開いても変わらない (%i)', wide => {
     const b = [{ color: 6, cells: [[0, 0, 0], [wide - 1, 5, wide - 1]] as [number, number, number][] }, { color: 2, cells: [[1, 2, 3]] as [number, number, number][] }]
     expect(unpack(pack(b, wide), wide)).toEqual(b); expect(readUp(JSON.stringify({ ...turn, pile: pack(b, wide) }))).not.toBeNull()
   })
-  it('5×5をすき間なく埋めた盤面でも、決めた大きさに収まる', () => {
-    const full = Array.from({ length: 175 }, (_, i) => ({ color: 5, cells: [[i % 5, Math.floor(i / 25), Math.floor(i / 5) % 5] as [number, number, number]] }))
-    expect(readUp(JSON.stringify({ ...turn, pile: pack(full, 5) }))).not.toBeNull()
+  it.each([5, 6, 7])('%i×の箱をすき間なく埋めた盤面でも、決めた大きさに収まる', w => {
+    const full = Array.from({ length: w * w * 7 }, (_, i) => ({ color: 5, cells: [[i % w, Math.floor(i / w / w), Math.floor(i / w) % w] as [number, number, number]] }))
+    expect(readUp(JSON.stringify({ ...turn, pile: pack(full, w) }))).not.toBeNull()
   })
 })

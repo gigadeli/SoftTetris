@@ -1,6 +1,9 @@
 import { App, LEFT } from './app/app'
 import { adopt } from './app/store'
+import { solver } from './physics/solve'
 
+// 待たない。届くまでは、同じ結果を出すこれまでの計算で動く
+void solver.load()
 const q = new URLSearchParams(location.search)
 const { hash } = location, carried = adopt(hash, document.referrer)
 if (carried !== 'none') history.replaceState(null, '', location.pathname + location.search)
